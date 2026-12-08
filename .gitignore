@@ -1,0 +1,7 @@
+data/
+__pycache__/
+.env
+*.zip
+umbrel-store/
+.qa-*
+preview.png

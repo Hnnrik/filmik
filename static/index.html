@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#11151b"><meta name="description" content="Seu diário pessoal de filmes, séries e animes.">
+  <title>Filmik · Seu universo em cena</title><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#biblioteca"><img src="/icon.svg" alt=""><span>filmik<span class="brand-dot">.</span></span></a>
+    <p class="eyebrow">SEU UNIVERSO EM CENA</p>
+    <nav aria-label="Principal">
+      <a href="#biblioteca" data-nav="biblioteca"><span>▦</span> Biblioteca</a>
+      <a href="#diario" data-nav="diario"><span>▤</span> Diário</a>
+      <a href="#estatisticas" data-nav="estatisticas"><span>▥</span> Estatísticas</a>
+      <a href="#listas" data-nav="listas"><span>☷</span> Minhas listas</a>
+    </nav>
+    <div class="side-bottom"><div class="local-badge"><span></span> Sua coleção. Seu servidor.</div><a href="#configuracoes" data-nav="configuracoes">⚙ Configurações</a></div>
+  </aside>
+  <main>
+    <header class="topbar"><span id="breadcrumb">Minha coleção</span><button class="primary" id="add-work">＋ Adicionar obra</button></header>
+    <div id="page" aria-live="polite"></div>
+    <footer>FILMIK <span>Feito para guardar boas histórias.</span></footer>
+  </main>
+  <dialog id="modal"><div class="dialog-head"><h2 id="modal-title"></h2><button id="close-modal" class="icon-button" aria-label="Fechar">✕</button></div><div id="modal-body"></div></dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

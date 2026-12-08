@@ -1,0 +1,142 @@
+'use strict';
+const $ = (s, root = document) => root.querySelector(s);
+const $$ = (s, root = document) => [...root.querySelectorAll(s)];
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const kinds = {filme:'Filme', serie:'Série', anime:'Anime'};
+const statuses = {'quero-assistir':'Quero assistir', assistindo:'Assistindo', pausado:'Pausado', concluido:'Concluído', abandonado:'Abandonado'};
+let data = {works:[],sessions:[]}, filters = {kind:'',q:'',status:'',sort:'recent',list:''};
+let page = 'biblioteca', toastTimer;
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
+const dateLabel = date => new Date(date + 'T12:00:00').toLocaleDateString('pt-BR');
+const score = n => n == null ? '—' : Number(n).toLocaleString('pt-BR', {maximumFractionDigits:1});
+const listNames = w => w.lists.split(',').map(x=>x.trim()).filter(Boolean);
+async function api(path, method='GET', body) {
+  const response = await fetch('/api/' + path, {method, headers:{'Content-Type':'application/json','X-Filmik':'1'}, ...(body === undefined ? {} : {body:JSON.stringify(body)})});
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'Não foi possível concluir a operação.');
+  return result;
+}
+function toast(message) { $('#toast').textContent=message; $('#toast').hidden=false; clearTimeout(toastTimer); toastTimer=setTimeout(()=>$('#toast').hidden=true,4500); }
+function showModal(title, html) { $('#modal-title').textContent=title; $('#modal-body').innerHTML=html; if (!$('#modal').open) $('#modal').showModal(); }
+function closeModal() { $('#modal').close(); }
+function errorIn(form,error) { let target=$('.form-message',form); if(!target){target=document.createElement('p');target.className='form-message';target.role='alert';form.append(target);} target.textContent=error.message; }
+async function submit(form, action) { const b=$('button[type=submit]',form); if(b)b.disabled=true; try{await action();}catch(e){errorIn(form,e);}finally{if(b)b.disabled=false;} }
+async function refresh() { data=await api('state'); render(); }
+function heading(title,subtitle,extra='') { return `<div class="page-heading"><div><h1>${title}</h1><p class="subtle">${subtitle}</p></div>${extra}</div>`; }
+function stat(label,value,note) {return `<div class="stat"><span class="label">${label}</span><strong>${value}</strong><small>${note}</small></div>`;}
+function stats() {const rated=data.works.filter(w=>w.rating!=null);return `<div class="stats">${stat('Na sua biblioteca',data.works.length,'Histórias para guardar')}${stat('Assistindo agora',data.works.filter(w=>w.status==='assistindo').length,'Uma sessão de cada vez')}${stat('Obras concluídas',data.works.filter(w=>w.status==='concluido').length,'Do início aos créditos')}${stat('Sua nota média',rated.length?score(rated.reduce((a,w)=>a+w.rating,0)/rated.length):'—',`${rated.length} obras avaliadas`)}</div>`;}
+function poster(w) {return `<div class="poster">${w.cover?`<img src="${esc(w.cover)}" alt="Capa de ${esc(w.title)}" loading="lazy">`:`<span class="placeholder">${esc(w.title)}</span>`}<span class="type">${kinds[w.kind]}</span>${w.rating!=null?`<span class="rating">★ ${score(w.rating)}</span>`:''}</div>`;}
+function card(w) {return `<button class="card" data-work="${w.id}">${poster(w)}<h3>${esc(w.title)}</h3><div class="meta"><span>${w.year||'Sem ano'}</span><span>${statuses[w.status]}</span></div>${w.kind!=='filme'&&w.total_episodes?`<div class="progress"><span style="width:${Math.min(100,w.progress/w.total_episodes*100)}%"></span></div><div class="subtle">${w.progress} / ${w.total_episodes} episódios</div>`:''}</button>`;}
+function empty(title,text,button='Adicionar uma obra') {return `<div class="empty"><div class="empty-icon">▦</div><h2>${title}</h2><p>${text}</p>${button?`<button class="primary" data-add>${button}</button>`:''}</div>`;}
+function bindCards(root=document) {$$('[data-work]',root).forEach(b=>b.onclick=e=>{e.preventDefault();detail(Number(b.dataset.work));});$$('[data-add]',root).forEach(b=>b.onclick=addWork);}
+function renderLibrary() {
+  $('#page').innerHTML=heading(filters.list?esc(filters.list):'Sua biblioteca',filters.list?'Uma seleção das suas histórias.':'Cada história tem seu lugar. Este é o seu.',`<div class="heading-note">A próxima boa história<br>começa com <strong>um play.</strong></div>`)+stats()+
+    `<div class="tabs">${[['','Todas as obras'],['filme','Filmes'],['serie','Séries'],['anime','Animes']].map(([key,label])=>`<button data-kind="${key}" class="${filters.kind===key?'active':''}">${label}<small>${data.works.filter(w=>!key||w.kind===key).length}</small></button>`).join('')}</div>
+    <div class="toolbar"><input id="filter-q" aria-label="Buscar na biblioteca" placeholder="Buscar na sua biblioteca…" value="${esc(filters.q)}"><select id="filter-status" aria-label="Filtrar por status"><option value="">Todos os status</option>${Object.entries(statuses).map(([k,v])=>`<option value="${k}" ${filters.status===k?'selected':''}>${v}</option>`).join('')}</select><select id="filter-sort" aria-label="Ordenar"><option value="recent">Adicionados recentemente</option><option value="title">Título: A a Z</option><option value="rating">Maior nota</option><option value="year">Mais recentes por ano</option></select>${filters.list?'<button id="clear-list" class="secondary">Sair da lista</button>':''}</div><div id="collection"></div>`;
+  $('#filter-sort').value=filters.sort;
+  $$('[data-kind]').forEach(b=>b.onclick=()=>{filters.kind=b.dataset.kind;renderLibrary();});
+  $('#filter-q').oninput=e=>{filters.q=e.target.value;renderCollection();};
+  $('#filter-status').onchange=e=>{filters.status=e.target.value;renderCollection();};
+  $('#filter-sort').onchange=e=>{filters.sort=e.target.value;renderCollection();};
+  if($('#clear-list'))$('#clear-list').onclick=()=>{filters.list='';renderLibrary();};
+  renderCollection();
+}
+function renderCollection() {
+  let works=data.works.filter(w=>(!filters.kind||w.kind===filters.kind)&&(!filters.status||w.status===filters.status)&&(!filters.list||listNames(w).includes(filters.list))&&`${w.title} ${w.genres}`.toLocaleLowerCase().includes(filters.q.toLocaleLowerCase()));
+  if(filters.sort==='title')works.sort((a,b)=>a.title.localeCompare(b.title,'pt-BR'));
+  if(filters.sort==='rating')works.sort((a,b)=>(b.rating??-1)-(a.rating??-1));
+  if(filters.sort==='year')works.sort((a,b)=>(b.year||0)-(a.year||0));
+  $('#collection').innerHTML=works.length?`<div class="grid">${works.map(card).join('')}</div>`:empty(data.works.length?'Nenhuma obra encontrada':'Sua coleção começa aqui',data.works.length?'Ajuste a busca ou os filtros para encontrar outras histórias.':'Adicione seu filme favorito, o anime que você está acompanhando ou aquela série da sua lista.',data.works.length?'':'Adicionar primeira obra');
+  bindCards($('#collection'));
+}
+function sessionRow(s,withWork=true) {
+  const w=data.works.find(w=>w.id===s.work_id); if(!w)return '';
+  return `<article class="entry"><div class="entry-date">${dateLabel(s.date)}</div>${withWork&&w.cover?`<img class="entry-cover" src="${esc(w.cover)}" alt="">`:''}<div class="entry-content">${withWork?`<h3><a href="#" data-work="${w.id}">${esc(w.title)}</a></h3>`:''}<span class="subtle">${w.kind==='filme'?'Filme':`Temporada ${s.season} · Ep. ${s.episode_start}${s.episode_end!==s.episode_start?'–'+s.episode_end:''}`} ${s.rewatch?'· Reassistido':''} ${s.rating!=null?'· ★ '+score(s.rating):''}</span>${s.comment?`<p>${esc(s.comment)}</p>`:''}</div><div class="entry-actions"><button class="icon-button" data-edit-session="${s.id}" aria-label="Editar sessão">✎</button><button class="icon-button danger" data-delete-session="${s.id}" aria-label="Excluir sessão">✕</button></div></article>`;
+}
+function bindSessions(root=document,workId=null) {
+  $$('[data-edit-session]',root).forEach(b=>b.onclick=()=>sessionForm(data.sessions.find(s=>s.id===Number(b.dataset.editSession))));
+  $$('[data-delete-session]',root).forEach(b=>b.onclick=async()=>{if(!confirm('Excluir este registro do diário? O progresso será recalculado.'))return;try{await api('sessions/'+b.dataset.deleteSession,'DELETE');await refresh();if(workId)detail(workId);toast('Registro excluído.');}catch(e){toast(e.message);}});
+}
+function detail(id) {
+  const w=data.works.find(w=>w.id===id); if(!w)return;
+  showModal('Ficha da obra',`<div class="detail">${poster(w)}<div><h3>${esc(w.title)}</h3><p class="subtle">${kinds[w.kind]} · ${w.year||'Sem ano'}${w.runtime?' · '+w.runtime+' min'+(w.kind==='filme'?'':' / ep.'):''}</p><span class="pill">${statuses[w.status]}</span>${listNames(w).map(x=>`<span class="pill">${esc(x)}</span>`).join('')}<p class="subtle">${esc(w.genres)}</p>${w.kind!=='filme'?`<p>${w.progress} / ${w.total_episodes||'?'} episódios assistidos</p>`:''}<p class="synopsis">${esc(w.synopsis||'Sem sinopse por enquanto.')}</p></div></div><div class="section"><h2>Minha resenha</h2><p class="review">${esc(w.review||'O que esta história deixou com você? Edite a ficha para escrever sua resenha.')}</p></div><div class="actions"><button id="delete-work" class="secondary danger">Excluir obra</button><button id="edit-work" class="secondary">Editar ficha</button><button id="log-work" class="primary">Registrar sessão</button></div><div class="section"><h2>Histórico de sessões</h2>${data.sessions.filter(s=>s.work_id===id).map(s=>sessionRow(s,false)).join('')||'<p class="subtle">Ainda não há sessões registradas.</p>'}</div>`);
+  $('#edit-work').onclick=()=>workForm(w);
+  $('#log-work').onclick=()=>sessionForm(null,id);
+  $('#delete-work').onclick=async()=>{if(!confirm(`Excluir "${w.title}" e todas as sessões relacionadas?`))return;try{await api('works/'+id,'DELETE');closeModal();await refresh();toast('Obra excluída.');}catch(e){toast(e.message);}};
+  bindSessions($('#modal-body'),id);
+}
+function field(label,name,value='',type='text',extra='') {return `<div><label for="f-${name}">${label}</label><input id="f-${name}" name="${name}" type="${type}" value="${esc(value)}" ${extra}></div>`;}
+async function importWork(w) {
+  if(w.source==='tmdb') {
+    try { const details=await api('catalog?'+new URLSearchParams({kind:w.kind,id:w.source_id}));w={...w,...details}; }
+    catch(error) { toast('Detalhes adicionais indisponíveis. Você pode preencher a duração e os episódios manualmente.'); }
+  }
+  workForm(w);
+}
+function workForm(w={}) {
+  const selected = w.kind||'filme';
+  showModal(w.id?'Editar ficha':'Nova obra',`<form id="work-form"><div class="form-grid">${field('Título *','title',w.title||'','text','required maxlength="1000"')}<div><label for="f-kind">Tipo</label><select id="f-kind" name="kind">${Object.entries(kinds).map(([k,v])=>`<option value="${k}" ${selected===k?'selected':''}>${v}</option>`).join('')}</select></div>${field('Ano','year',w.year??'','number','min="1800" max="2200"')}<div><label for="f-status">Status</label><select name="status" id="f-status">${Object.entries(statuses).map(([k,v])=>`<option value="${k}" ${w.status===k?'selected':''}>${v}</option>`).join('')}</select></div>${field('Sua nota (0 a 10)','rating',w.rating??'','number','min="0" max="10" step="0.1"')}${field('Total de episódios (séries / animes)','total_episodes',w.total_episodes||0,'number','min="0" max="100000"')}${field('Duração em minutos (filme ou episódio)','runtime',w.runtime||0,'number','min="0" max="10000"')}${field('Gêneros','genres',w.genres||'')}<div class="full">${field('Listas (separe os nomes por vírgulas)','lists',w.lists||'')}<p class="subtle">Ex.: Favoritos, Para o fim de semana</p></div><div class="full"><label for="cover-file">Capa · JPG, PNG ou WebP, até 5 MB</label><input id="cover-file" type="file" accept="image/jpeg,image/png,image/webp"><p id="cover-state" class="subtle">${w.cover?'Capa salva no servidor.':w.remote_cover?'A capa será baixada ao salvar.':'Opcional. Você pode adicionar uma capa depois.'}</p></div><div class="full"><label for="f-synopsis">Sinopse</label><textarea name="synopsis" id="f-synopsis" maxlength="50000">${esc(w.synopsis||'')}</textarea></div><div class="full"><label for="f-review">Sua resenha</label><textarea name="review" id="f-review" maxlength="50000" placeholder="O que você achou desta história?">${esc(w.review||'')}</textarea></div></div><div class="actions"><button type="button" id="cancel-form" class="secondary">Cancelar</button><button type="submit" class="primary">Salvar na biblioteca</button></div><p class="form-message" role="alert"></p></form>`);
+  $('#cancel-form').onclick=closeModal;
+  if(w.cover||w.remote_cover) {
+    const label=document.createElement('label');label.className='checkbox';
+    label.innerHTML='<input type="checkbox" id="without-cover"> Salvar sem capa';
+    $('#cover-state').after(label);
+  }
+  $('#work-form').onsubmit=e=>{e.preventDefault();const form=e.target;submit(form,async()=>{
+    const values=Object.fromEntries(new FormData(form));values.cover=w.cover||'';values.source=w.source||'';values.source_id=w.source_id||'';
+    const file=$('#cover-file').files[0];
+    if($('#without-cover')?.checked)values.cover='';
+    else if(file){if(file.size>5*1024*1024)throw new Error('A capa deve ter no máximo 5 MB.');values.cover=(await api('cover','POST',{data:await fileBase64(file)})).cover;}
+    else if(w.remote_cover&&!values.cover)values.cover=(await api('cover','POST',{url:w.remote_cover})).cover;
+    const result=await api('works'+(w.id?'/'+w.id:''),w.id?'PUT':'POST',values);await refresh();detail(result.id);toast('Obra salva na sua biblioteca.');
+  });};
+}
+function fileBase64(file) {return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.onerror=()=>reject(new Error('Não foi possível ler o arquivo.'));reader.readAsDataURL(file);});}
+function addWork() {
+  showModal('Uma nova história para sua coleção',`<p class="subtle">Busque nos catálogos ou preencha a ficha do seu jeito.</p><form id="search-form"><div class="search-row"><input name="q" aria-label="Título da obra" placeholder="Qual é o título?" required maxlength="200"><select name="kind" aria-label="Tipo de obra"><option value="filme">Filme</option><option value="serie">Série</option><option value="anime">Anime</option></select><button type="submit" class="primary">Buscar</button></div><p class="form-message" role="alert"></p></form><div id="search-results" class="search-results"></div><div class="section"><p class="subtle">Prefere começar do zero?</p><button class="secondary" id="manual-work">Cadastrar manualmente</button><p class="subtle">Filmes e séries: TMDB · Animes: AniList</p></div>`);
+  $('#manual-work').onclick=()=>workForm();
+  $('#search-form').onsubmit=e=>{e.preventDefault();const form=e.target;submit(form,async()=>{ $('.form-message',form).textContent='';$('#search-results').innerHTML='<p class="subtle">Buscando histórias…</p>';try{const values=new FormData(form);const found=await api('search?'+new URLSearchParams(values));$('#search-results').innerHTML=found.length?found.map((w,i)=>`<button class="search-result" data-result="${i}">${w.remote_cover?`<img src="${esc(w.remote_cover)}" alt="" loading="lazy">`:''}<span>${esc(w.title)}<small>${w.year||'Ano não informado'} · ${kinds[w.kind]}</small></span></button>`).join(''):'<p class="subtle">Nenhum resultado. Experimente o título original ou cadastre manualmente.</p>';$$('[data-result]').forEach(b=>b.onclick=()=>importWork(found[Number(b.dataset.result)]));}catch(error){$('#search-results').innerHTML='';throw error;}});};
+}
+function sessionForm(s=null,workId=null) {
+  if(!data.works.length){addWork();return;}
+  const selected=workId||s?.work_id||data.works[0].id;
+  showModal(s?'Editar sessão':'Registrar uma sessão',`<form id="session-form"><div class="form-grid"><div class="full"><label for="session-work">Obra</label><select name="work_id" id="session-work">${data.works.map(w=>`<option value="${w.id}" ${w.id===selected?'selected':''}>${esc(w.title)}</option>`).join('')}</select></div>${field('Data *','date',s?.date||today(),'date','required')}${field('Nota da sessão (opcional)','rating',s?.rating??'','number','min="0" max="10" step="0.1"')}<div id="episode-fields" class="full"><div class="form-grid">${field('Temporada','season',s?.season||1,'number','min="1" max="10000" required')}${field('Episódio inicial','episode_start',s?.episode_start||1,'number','min="1" max="100000" required')}${field('Episódio final','episode_end',s?.episode_end||1,'number','min="1" max="100000" required')}</div></div><div class="full"><label class="checkbox"><input type="checkbox" name="rewatch" ${s?.rewatch?'checked':''}> Estou reassistindo</label><p class="subtle">Reassistidas entram no diário e nas estatísticas, sem aumentar o progresso.</p></div><div class="full"><label for="f-comment">Comentário da sessão</label><textarea name="comment" id="f-comment" maxlength="50000">${esc(s?.comment||'')}</textarea></div></div><div class="actions"><button type="submit" class="primary">Salvar sessão</button></div><p class="form-message" role="alert"></p></form>`);
+  const toggle=()=>{$('#episode-fields').hidden=data.works.find(w=>w.id===Number($('#session-work').value)).kind==='filme';};toggle();$('#session-work').onchange=toggle;
+  $('#session-form').onsubmit=e=>{e.preventDefault();submit(e.target,async()=>{const values=Object.fromEntries(new FormData(e.target));values.rewatch=!!values.rewatch;await api('sessions'+(s?'/'+s.id:''),s?'PUT':'POST',values);closeModal();await refresh();toast('Sessão salva. Progresso atualizado.');});};
+}
+function renderDiary() {
+  $('#page').innerHTML=heading('Seu diário','Os dias passam. As histórias ficam.','<button id="new-session" class="primary">＋ Registrar sessão</button>')+`<div class="toolbar"><input type="month" id="diary-month" aria-label="Filtrar mês"><button id="all-months" class="secondary">Todos os meses</button></div><div id="entries"></div>`;
+  const entries=()=>{const month=$('#diary-month').value;const sessions=data.sessions.filter(s=>!month||s.date.startsWith(month));$('#entries').innerHTML=sessions.length?sessions.map(s=>sessionRow(s)).join(''):empty('Nenhuma sessão por aqui','Registre o que você assistiu e construa seu histórico.','');bindCards($('#entries'));bindSessions($('#entries'));};
+  $('#new-session').onclick=()=>sessionForm();$('#diary-month').onchange=entries;$('#all-months').onclick=()=>{$('#diary-month').value='';entries();};entries();
+}
+function renderStats() {
+  const years=[...new Set([today().slice(0,4),...data.sessions.map(s=>s.date.slice(0,4))])].sort().reverse();
+  $('#page').innerHTML=heading('Suas histórias em números','Uma retrospectiva do tempo que você dedicou a boas histórias.')+`<div class="toolbar"><select id="stats-year" aria-label="Ano das estatísticas">${years.map(y=>`<option>${y}</option>`).join('')}</select></div><div id="stats-content"></div>`;
+  const plot=()=>{const year=$('#stats-year').value;const sessions=data.sessions.filter(s=>s.date.startsWith(year));const workFor=s=>data.works.find(w=>w.id===s.work_id);const movies=sessions.filter(s=>workFor(s)?.kind==='filme').length;const episodes=sessions.filter(s=>workFor(s)?.kind!=='filme').reduce((a,s)=>a+s.episode_end-s.episode_start+1,0);const mins=sessions.reduce((a,s)=>a+(workFor(s)?.runtime||0)*(workFor(s)?.kind==='filme'?1:s.episode_end-s.episode_start+1),0);const months=Array.from({length:12},(_,i)=>sessions.filter(s=>Number(s.date.slice(5,7))===i+1).length);const max=Math.max(1,...months);const names=['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];const counts=Object.keys(kinds).map(k=>sessions.filter(s=>workFor(s)?.kind===k).length);
+    $('#stats-content').innerHTML=`<div class="stats">${stat('Sessões registradas',sessions.length,`Em ${year}`)}${stat('Filmes assistidos',movies,'Inclui reassistidas')}${stat('Episódios assistidos',episodes,'Inclui reassistidas')}${stat('Tempo registrado',Math.floor(mins/60)+'h '+mins%60+'min','Somente obras com duração preenchida')}</div><div class="chart-grid"><section class="chart-panel"><h2>Atividade mensal</h2><p class="subtle">Sessões registradas por mês</p><div class="bars" role="img" aria-label="${months.map((n,i)=>names[i]+': '+n).join(', ')}">${months.map((n,i)=>`<div class="bar-wrap"><b>${n}</b><div class="bar" style="height:${n/max*140}px"></div><small>${names[i]}</small></div>`).join('')}</div></section><section class="chart-panel"><h2>Seu consumo por categoria</h2><p class="subtle">Quantidade de sessões</p><div class="distribution">${Object.values(kinds).map((k,i)=>`<div class="distribution-row"><span>${k}</span><div class="progress"><span style="width:${counts[i]/Math.max(1,...counts)*100}%"></span></div><span>${counts[i]}</span></div>`).join('')}</div></section></div><p class="subtle">As estatísticas anuais usam a data de cada sessão. O progresso da biblioteca considera episódios únicos por temporada, excluindo reassistidas.</p>`;};$('#stats-year').onchange=plot;plot();
+}
+function renderLists() {
+  const lists=[...new Set(data.works.flatMap(listNames))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
+  $('#page').innerHTML=heading('Minhas listas','Agrupe histórias para cada momento.')+(lists.length?`<div class="grid">${lists.map((name,i)=>`<button class="list-card" data-list="${i}"><span class="subtle">☷ COLEÇÃO</span><strong>${esc(name)}</strong><small>${data.works.filter(w=>listNames(w).includes(name)).length} obras</small></button>`).join('')}</div>`:empty('Uma lista para cada vontade','Edite a ficha de uma obra e preencha o campo Listas. Você pode colocar a mesma obra em várias listas.',''));
+  $$('[data-list]').forEach(b=>b.onclick=()=>{filters={kind:'',q:'',status:'',sort:'recent',list:lists[Number(b.dataset.list)]};location.hash='biblioteca';});
+}
+async function renderSettings() {
+  $('#page').innerHTML=heading('Configurações','Sua biblioteca, sob seu controle.')+`<section class="settings-panel"><h2>Catálogos e importação</h2><p id="token-state">Verificando configuração do TMDB…</p><form id="settings-form"><label for="tmdb-token">TMDB · API Read Access Token</label><input id="tmdb-token" type="password" autocomplete="off" placeholder="Cole o token de leitura do TMDB"><div class="actions"><button type="button" id="remove-token" class="secondary">Remover token salvo</button><button type="submit" class="primary">Salvar token</button></div><p class="form-message" role="alert"></p></form><p>O token é guardado no banco do servidor e não é incluído no backup exportado. A variável TMDB_TOKEN, se definida no servidor, tem prioridade.</p><p>A busca de animes usa o AniList e não precisa de token. O cadastro manual funciona sem internet.</p><a class="text-link" href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer">Obter token no TMDB</a></section><section class="settings-panel"><h2>Backup e restauração</h2><p>Exporte obras, sessões, resenhas e capas em um único arquivo JSON. A restauração substitui a biblioteca atual e salva uma cópia do banco anterior no servidor.</p><div class="actions"><button id="export-data" class="primary">Exportar backup</button><button id="restore-data" class="secondary">Restaurar backup</button><input id="restore-file" class="hidden" type="file" accept="application/json,.json"></div></section><section class="settings-panel"><h2>Sobre os dados dos catálogos</h2><p>This product uses the TMDB API but is not endorsed or certified by TMDB.</p><p>Metadados de filmes e séries: <a class="text-link" href="https://www.themoviedb.org/" target="_blank" rel="noopener noreferrer">The Movie Database</a>. Animes: <a class="text-link" href="https://anilist.co/" target="_blank" rel="noopener noreferrer">AniList</a>. As capas importadas são armazenadas localmente.</p><p>Filmik 0.1.0 · Uso pessoal · Banco SQLite</p></section>`;
+  const tokenState=async()=>{try{const s=await api('settings');if($('#token-state'))$('#token-state').textContent=s.tmdb_configured?'TMDB configurado. Você já pode buscar filmes e séries.':'Sem token TMDB. Configure para buscar filmes e séries.';}catch(e){toast(e.message);}};await tokenState();
+  if(!$('#settings-form'))return;
+  $('#settings-form').onsubmit=e=>{e.preventDefault();submit(e.target,async()=>{if(!$('#tmdb-token').value.trim())throw new Error('Cole o token antes de salvar.');await api('settings','POST',{tmdb_token:$('#tmdb-token').value.trim()});$('#tmdb-token').value='';await tokenState();toast('Token salvo no servidor.');});};
+  $('#remove-token').onclick=async()=>{try{await api('settings','POST',{tmdb_token:''});await tokenState();toast('Token salvo removido.');}catch(e){toast(e.message);}};
+  $('#export-data').onclick=async()=>{try{const backup=await api('export');const url=URL.createObjectURL(new Blob([JSON.stringify(backup,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='filmik-backup-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);toast('Backup exportado.');}catch(e){toast(e.message);}};
+  $('#restore-data').onclick=()=>$('#restore-file').click();
+  $('#restore-file').onchange=async e=>{const file=e.target.files[0];if(!file)return;try{if(file.size>50*1024*1024)throw new Error('O backup deve ter no máximo 50 MB.');const backup=JSON.parse(await file.text());if(!confirm('Substituir toda a biblioteca pelo conteúdo deste backup? Uma cópia do banco atual será mantida no servidor.'))return;$('#restore-data').disabled=true;await api('restore','POST',backup);await refresh();toast('Biblioteca restaurada.');}catch(error){toast(error.message);}finally{if($('#restore-data'))$('#restore-data').disabled=false;}};
+}
+function render() {
+  const allowed=['biblioteca','diario','estatisticas','listas','configuracoes'];page=location.hash.slice(1)||'biblioteca';if(!allowed.includes(page))page='biblioteca';
+  $$('[data-nav]').forEach(a=>a.classList.toggle('active',a.dataset.nav===page));
+  $('#breadcrumb').textContent={biblioteca:'Minha coleção',diario:'Histórico de visualização',estatisticas:'Minha retrospectiva',listas:'Minhas coleções',configuracoes:'Preferências'}[page];
+  ({biblioteca:renderLibrary,diario:renderDiary,estatisticas:renderStats,listas:renderLists,configuracoes:renderSettings})[page]();
+}
+$('#add-work').onclick=addWork;$('#close-modal').onclick=closeModal;
+$('#modal').addEventListener('click',e=>{if(e.target===$('#modal')){const r=$('#modal').getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeModal();}});
+window.addEventListener('hashchange',()=>{closeModal();render();});
+refresh().catch(e=>{$('#page').innerHTML=heading('Não foi possível abrir a biblioteca',esc(e.message))+'<button id="retry">Tentar novamente</button>';$('#retry').onclick=()=>location.reload();});

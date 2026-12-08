@@ -1,0 +1,113 @@
+# Filmik
+
+Aplicação pessoal de filmes, séries e animes para rodar no seu servidor, com interface em português. Compatível com Raspberry Pi 5 (ARM64). Python e SQLite, sem dependências Python externas.
+
+Para a instalação na conta **Hnnrik**, siga [INSTALAR-NO-UMBREL.md](INSTALAR-NO-UMBREL.md). A raiz deste projeto já contém a loja e o workflow manual de publicação, configurados para `Hnnrik/filmik`. Os endereços só estarão disponíveis depois de publicar o repositório e a imagem. As instruções genéricas abaixo também permitem adaptar para outras contas.
+
+## O que está implementado
+
+- Biblioteca com capas locais, busca, filtros por tipo e status, ordenação por ano, título e nota.
+- Fichas com nota de 0 a 10, sinopse, resenha, gêneros e listas personalizadas.
+- Diário com data, comentário, nota da sessão, episódios, temporada e reassistidas; edição e exclusão de sessões.
+- Progresso calculado a partir de episódios únicos por temporada. Reassistidas entram nas estatísticas, mas não aumentam o progresso.
+- Estatísticas anuais de sessões, filmes, episódios e tempo registrado, com atividade mensal.
+- Busca no TMDB e AniList; download das capas para o servidor ou envio manual de JPG, PNG e WebP (até 5 MB).
+- Exportação e restauração de backup JSON com as capas (até 50 MB na restauração). O token TMDB fica fora da exportação.
+
+O status de uma obra é escolhido manualmente; registrar uma sessão atualiza o progresso, sem decidir por você se a obra terminou. O total de episódios de uma série deve ser o total da obra, somando as temporadas. Informe a duração para que ela entre no cálculo de tempo. A nota da sessão é independente da nota geral.
+
+## Experimentar neste computador
+
+Requer Python 3.12 ou superior. Na pasta do projeto:
+
+```powershell
+python server.py
+```
+
+Abra http://127.0.0.1:3080. O catálogo começa vazio; não há dados fictícios. O servidor local escuta apenas neste computador por padrão. Para encerrar, pressione Ctrl+C. Os dados ficam em `data/`.
+
+## Instalar no Raspberry com Docker
+
+Este caminho permite usar o Filmik antes de publicar uma loja comunitária. Não cria um ícone no Umbrel. A porta 3080 deve estar livre.
+
+1. Copie a pasta do projeto para o Raspberry, por exemplo por SCP/SFTP. Não copie `.env` ou dados de outras instalações inadvertidamente. Habilite o acesso SSH conforme as instruções da sua versão do Umbrel.
+2. No terminal do Raspberry, entre na pasta do Filmik.
+3. Crie a configuração e escolha uma senha longa:
+
+```sh
+cp .env.example .env
+nano .env
+docker compose up -d --build
+```
+
+O Docker construirá a imagem nativamente para ARM64 no Raspberry. Abra `http://IP_DO_UMBREL:3080`, substituindo `IP_DO_UMBREL` pelo endereço do seu equipamento. Usuário: `filmik`. Senha: a que você colocou em `.env`. Se houver erro de acesso ao Docker, use o método de administração de containers disponível na sua instalação, como Portainer.
+
+Para acompanhar e parar:
+
+```sh
+docker compose logs --tail=100 filmik
+docker compose down
+```
+
+O volume `filmik-data` guarda o banco e as capas e permanece após `docker compose down`. Não use `down -v` se quiser conservar a biblioteca. Antes de atualizar, exporte um backup na interface. Para atualizar o código e reconstruir a imagem, execute novamente `docker compose up -d --build`.
+
+Use a versão com senha apenas em uma rede de confiança ou atrás de um proxy HTTPS; autenticação Basic em HTTP não cifra as credenciais. Não exponha a porta diretamente à internet.
+
+## Instalar como aplicativo no Umbrel, com ícone
+
+A integração segue o [modelo oficial de loja comunitária](https://github.com/getumbrel/umbrel-community-app-store). O gerador já está incluído; a loja só fica instalável depois de publicar a imagem e o repositório. Não há repositório ou imagem publicados automaticamente por este projeto.
+
+1. Escolha dois repositórios GitHub: um para o código e outro para a loja (por exemplo `filmik-apps`).
+2. Publique uma imagem Docker com suporte ARM64 no seu registry. Em um computador com Docker Buildx, autentique-se no registry e execute, substituindo `SEU_USUARIO` pelo usuário real em minúsculas:
+
+```sh
+docker buildx build --platform linux/arm64,linux/amd64 -t ghcr.io/SEU_USUARIO/filmik:0.1.0 --push .
+```
+
+Alternativamente, no próprio Raspberry, `docker build -t ghcr.io/SEU_USUARIO/filmik:0.1.0 .` e `docker push ghcr.io/SEU_USUARIO/filmik:0.1.0` publicam uma imagem ARM64. A imagem deve ficar pública para o Umbrel baixá-la sem credenciais adicionais. Tokens do registry ficam no login Docker, nunca no código ou nos arquivos da loja.
+
+3. Gere a loja, substituindo os exemplos pelos endereços reais:
+
+```sh
+python prepare_umbrel.py --repo https://github.com/SEU_USUARIO/filmik-apps --image ghcr.io/SEU_USUARIO/filmik:0.1.0
+```
+
+4. Publique **o conteúdo** de `umbrel-store/` na raiz da branch `main` do repositório da loja. Sua estrutura será:
+
+```text
+umbrel-app-store.yml
+filmik-biblioteca/
+  umbrel-app.yml
+  docker-compose.yml
+  icon.svg
+```
+
+5. Na App Store do Umbrel, adicione a URL do repositório como loja comunitária e instale Filmik. Consulte o [suporte de lojas comunitárias](https://umbrel.com/support/apps/adding-a-community-app-store) para os menus da sua versão.
+6. Abra o aplicativo pelo ícone. Em Configurações, adicione o token TMDB, se quiser buscar filmes e séries.
+
+O pacote usa `app_proxy` para integrar a autenticação do Umbrel e monta `${APP_DATA_DIR}/data` em `/data`. Não publica a porta do serviço diretamente. Se necessário, ajuste as permissões da pasta de dados para UID/GID 1000 pelo terminal do servidor. A integração precisa de validação na versão exata do umbrelOS; ela ainda não foi instalada em um Raspberry neste ambiente.
+
+Se já estiver usando a instalação Docker independente, exporte um backup e pare esse container antes de instalar o app Umbrel, para liberar a porta 3080. Restaure o backup dentro do aplicativo instalado. O banco não é compartilhado automaticamente entre as instalações.
+
+## Importação de metadados
+
+O TMDB requer **API Read Access Token**, disponível em https://www.themoviedb.org/settings/api. Salve-o em Configurações. Também pode usar a variável de ambiente `TMDB_TOKEN`, com prioridade sobre o valor salvo. O cadastro manual e as consultas públicas de animes não exigem token. As APIs podem impor limites ou ficar indisponíveis; isso não impede o acesso às obras e capas já salvas.
+
+As resenhas são texto simples. Não há sincronização de contas AniList/Trakt, compartilhamento entre usuários ou streaming de filmes. O Filmik registra o que você assiste.
+
+This product uses the TMDB API but is not endorsed or certified by TMDB. Metadados e imagens pertencem às respectivas fontes e titulares. Revise as regras de atribuição do TMDB antes de distribuir o aplicativo publicamente, incluindo o uso do logotipo aprovado.
+
+## Backup
+
+Em Configurações, use **Exportar backup**. O arquivo contém obras, sessões, resenhas, listas e capas. Guarde-o fora do Raspberry. A restauração substitui o catálogo atual e mantém uma cópia anterior do SQLite em `antes-restauracao-*.sqlite3`, dentro da pasta de dados. A restauração mantém o token TMDB da instalação atual.
+
+Para bancos grandes, faça uma cópia consistente do SQLite e da pasta `covers` com o serviço parado. Os arquivos SQLite da restauração e imagens antigas permanecem no servidor e não são removidos automaticamente. O aplicativo é para uma biblioteca pessoal com um único proprietário.
+
+## Verificação
+
+```sh
+python -m unittest discover -s tests -v
+node --check static/app.js
+```
+
+Os testes usam um banco temporário e exercitam a API HTTP real, incluindo progresso, reassistidas, edição, exclusão, autenticação, backup e rollback de restauração inválida. Não exigem token nem acesso às APIs externas.

@@ -1,0 +1,25 @@
+manifestVersion: 1
+id: filmik-biblioteca
+name: Filmik
+tagline: Seu diário de filmes, séries e animes
+icon: https://raw.githubusercontent.com/Hnnrik/filmik/main/filmik-biblioteca/icon.svg
+category: media
+version: "0.1.0"
+port: 3080
+description: >-
+  Biblioteca pessoal com capas, notas, resenhas, listas, diário e estatísticas.
+  Cadastro manual e busca de filmes e séries no TMDB e animes no AniList.
+  Seus registros e capas ficam no seu servidor. Configure o token TMDB dentro do aplicativo.
+developer: Filmik
+website: https://github.com/Hnnrik/filmik
+submitter: Filmik
+submission: https://github.com/Hnnrik/filmik
+repo: https://github.com/Hnnrik/filmik
+support: https://github.com/Hnnrik/filmik/issues
+gallery: []
+releaseNotes: >-
+  Primeira versão: biblioteca, diário, progresso por episódio, listas e backup.
+dependencies: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""

@@ -1,0 +1,12 @@
+services:
+  filmik:
+    build: .
+    ports:
+      - "3080:3080"
+    environment:
+      FILMIK_PASSWORD: ${FILMIK_PASSWORD:?Defina FILMIK_PASSWORD no arquivo .env}
+    volumes:
+      - filmik-data:/data
+    restart: unless-stopped
+volumes:
+  filmik-data:

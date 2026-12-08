@@ -1,0 +1,392 @@
+"""Filmik: biblioteca pessoal. Python 3.12+, sem dependências externas."""
+import base64
+from contextlib import contextmanager, closing
+import datetime as dt
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import sqlite3
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+DATA = Path(os.environ.get('FILMIK_DATA', ROOT / 'data'))
+PASSWORD = os.environ.get('FILMIK_PASSWORD', '')
+KINDS = ('filme', 'serie', 'anime')
+STATUSES = ('quero-assistir', 'assistindo', 'pausado', 'concluido', 'abandonado')
+FIELDS = ('title', 'kind', 'year', 'genres', 'synopsis', 'cover', 'status', 'rating', 'review', 'total_episodes', 'runtime', 'lists', 'source', 'source_id')
+
+
+@contextmanager
+def connect():
+    db = sqlite3.connect(DATA / 'filmik.sqlite3', timeout=20)
+    db.row_factory = sqlite3.Row
+    db.execute('PRAGMA foreign_keys=ON')
+    try:
+        with db:
+            yield db
+    finally:
+        db.close()
+
+
+def init_db():
+    DATA.mkdir(parents=True, exist_ok=True)
+    (DATA / 'covers').mkdir(exist_ok=True)
+    with connect() as db:
+        db.executescript('''
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE IF NOT EXISTS works (
+          id INTEGER PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL,
+          year INTEGER, genres TEXT DEFAULT '', synopsis TEXT DEFAULT '', cover TEXT DEFAULT '',
+          status TEXT DEFAULT 'quero-assistir', rating REAL, review TEXT DEFAULT '',
+          total_episodes INTEGER DEFAULT 0, runtime INTEGER DEFAULT 0, lists TEXT DEFAULT '',
+          source TEXT DEFAULT '', source_id TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+        CREATE UNIQUE INDEX IF NOT EXISTS source_unique ON works(source, source_id, kind)
+          WHERE source != '' AND source_id != '';
+        CREATE TABLE IF NOT EXISTS sessions (
+          id INTEGER PRIMARY KEY, work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+          date TEXT NOT NULL, season INTEGER DEFAULT 1, episode_start INTEGER DEFAULT 1,
+          episode_end INTEGER DEFAULT 1, rating REAL, comment TEXT DEFAULT '',
+          rewatch INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        ''')
+
+
+def number(value, label, low, high, nullable=False, integer=False):
+    if value in (None, '') and nullable:
+        return None
+    try:
+        n = float(value)
+        if not low <= n <= high or (integer and n != int(n)):
+            raise ValueError()
+        return int(n) if integer else n
+    except (TypeError, ValueError):
+        raise ValueError(f'{label}: informe um valor entre {low} e {high}.')
+
+
+def clean_work(raw):
+    w = {k: raw.get(k, '') for k in FIELDS}
+    for key in ('title', 'genres', 'synopsis', 'cover', 'review', 'lists', 'source', 'source_id'):
+        if not isinstance(w[key], str):
+            raise ValueError('Campo de texto inválido: ' + key)
+        w[key] = w[key].strip()
+        if len(w[key]) > (50000 if key in ('review', 'synopsis') else 1000):
+            raise ValueError('Texto muito longo: ' + key)
+    if not w['title'] or w['kind'] not in KINDS:
+        raise ValueError('Informe o título e um tipo válido.')
+    w['status'] = raw.get('status', 'quero-assistir')
+    if w['status'] not in STATUSES:
+        raise ValueError('Status inválido.')
+    w['year'] = number(raw.get('year'), 'Ano', 1800, 2200, True, True)
+    w['rating'] = number(raw.get('rating'), 'Nota', 0, 10, True)
+    w['total_episodes'] = number(raw.get('total_episodes') or 0, 'Episódios', 0, 100000, integer=True)
+    w['runtime'] = number(raw.get('runtime') or 0, 'Duração', 0, 10000, integer=True)
+    if w['cover'] and not re.fullmatch(r'/covers/[a-f0-9]{64}\.(jpg|png|webp)', w['cover']):
+        raise ValueError('Capa inválida. Use o envio de imagem ou a importação.')
+    return w
+
+
+def clean_session(raw):
+    try:
+        date = dt.date.fromisoformat(raw.get('date', ''))
+    except (ValueError, TypeError):
+        raise ValueError('Data inválida.')
+    start = number(raw.get('episode_start', 1), 'Episódio inicial', 1, 100000, integer=True)
+    end = number(raw.get('episode_end', start), 'Episódio final', start, 100000, integer=True)
+    if end - start > 10000:
+        raise ValueError('Registre no máximo 10 mil episódios por sessão.')
+    comment = raw.get('comment', '')
+    if not isinstance(comment, str) or len(comment) > 50000:
+        raise ValueError('Comentário inválido.')
+    return dict(work_id=number(raw.get('work_id'), 'Obra', 1, 2**31, integer=True), date=str(date),
+                season=number(raw.get('season', 1), 'Temporada', 1, 10000, integer=True),
+                episode_start=start, episode_end=end, rating=number(raw.get('rating'), 'Nota', 0, 10, True),
+                comment=comment.strip(), rewatch=int(bool(raw.get('rewatch', False))))
+
+
+def state(db):
+    works = [dict(r) for r in db.execute('SELECT * FROM works ORDER BY created_at DESC, id DESC')]
+    sessions = [dict(r) for r in db.execute('SELECT * FROM sessions ORDER BY date DESC, id DESC')]
+    progress = {}
+    for s in sessions:
+        if not s['rewatch']:
+            progress.setdefault(s['work_id'], set()).update((s['season'], e) for e in range(s['episode_start'], s['episode_end'] + 1))
+    for w in works:
+        w['progress'] = len(progress.get(w['id'], set()))
+    return dict(works=works, sessions=sessions)
+
+
+def fetch_json(url, payload=None, headers=None):
+    data = json.dumps(payload).encode() if payload is not None else None
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Filmik/1.0', 'Content-Type': 'application/json', **(headers or {})})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code in (401, 403):
+            raise ValueError('A fonte recusou a consulta. Confira o token TMDB nas configurações.')
+        if error.code == 429:
+            raise ValueError('Limite de consultas atingido. Aguarde e tente novamente.')
+        raise ValueError('O catálogo externo está indisponível. Tente novamente mais tarde.')
+    except (urllib.error.URLError, TimeoutError):
+        raise ValueError('Não foi possível conectar ao catálogo externo.')
+
+
+def search(db, query, kind):
+    if kind not in KINDS or not query.strip():
+        raise ValueError('Informe um título e um tipo válido.')
+    if kind == 'anime':
+        result = fetch_json('https://graphql.anilist.co', {'query': '''query ($q:String) {
+          Page(perPage:12) { media(search:$q,type:ANIME) {
+            id title { romaji english native } description(asHtml:false) startDate { year }
+            episodes duration genres coverImage { large }
+          } } }''', 'variables': {'q': query[:200]}})
+        if result.get('errors'):
+            raise ValueError('O AniList não conseguiu concluir a busca.')
+        return [dict(title=m['title'].get('romaji') or m['title'].get('english') or m['title'].get('native'),
+                     kind=kind, year=m.get('startDate', {}).get('year'), genres=', '.join(m.get('genres') or []),
+                     synopsis=re.sub('<[^>]+>', '', m.get('description') or ''),
+                     total_episodes=m.get('episodes') or 0, runtime=m.get('duration') or 0,
+                     remote_cover=(m.get('coverImage') or {}).get('large', ''), source='anilist', source_id=str(m['id']))
+                for m in result['data']['Page']['media']]
+    token = os.environ.get('TMDB_TOKEN', '') or (db.execute("SELECT value FROM settings WHERE key='tmdb_token'").fetchone() or [''])[0]
+    if not token:
+        raise ValueError('Configure o API Read Access Token do TMDB em Configurações. Animes e cadastro manual já funcionam sem token.')
+    media = 'movie' if kind == 'filme' else 'tv'
+    params = urllib.parse.urlencode({'query': query[:200], 'language': 'pt-BR', 'include_adult': 'false'})
+    result = fetch_json(f'https://api.themoviedb.org/3/search/{media}?{params}', headers={'Authorization': 'Bearer ' + token})
+    return [dict(title=m.get('title') or m.get('name'), kind=kind,
+                 year=int((m.get('release_date') or m.get('first_air_date') or '0')[:4]) or None,
+                 synopsis=m.get('overview') or '', remote_cover='https://image.tmdb.org/t/p/w500' + m['poster_path'] if m.get('poster_path') else '',
+                 source='tmdb', source_id=str(m['id'])) for m in result.get('results', [])[:12]]
+
+
+def catalog_details(db, kind, source_id):
+    if kind not in ('filme', 'serie') or not re.fullmatch(r'\d{1,12}', source_id):
+        raise ValueError('Referência de catálogo inválida.')
+    token = os.environ.get('TMDB_TOKEN', '') or (db.execute("SELECT value FROM settings WHERE key='tmdb_token'").fetchone() or [''])[0]
+    if not token:
+        raise ValueError('Configure o token do TMDB.')
+    media = 'movie' if kind == 'filme' else 'tv'
+    m = fetch_json(f'https://api.themoviedb.org/3/{media}/{source_id}?language=pt-BR', headers={'Authorization': 'Bearer ' + token})
+    durations = m.get('episode_run_time') or []
+    return {'genres': ', '.join(g['name'] for g in m.get('genres', [])),
+            'runtime': m.get('runtime') or (durations[0] if durations else 0),
+            'total_episodes': m.get('number_of_episodes') or 0}
+
+
+def save_cover(data):
+    if len(data) > 5 * 1024 * 1024:
+        raise ValueError('A capa deve ter no máximo 5 MB.')
+    if data.startswith(b'\xff\xd8\xff'):
+        ext = 'jpg'
+    elif data.startswith(b'\x89PNG\r\n\x1a\n'):
+        ext = 'png'
+    elif data.startswith(b'RIFF') and data[8:12] == b'WEBP':
+        ext = 'webp'
+    else:
+        raise ValueError('Use uma imagem JPG, PNG ou WebP.')
+    name = hashlib.sha256(data).hexdigest() + '.' + ext
+    (DATA / 'covers' / name).write_bytes(data)
+    return '/covers/' + name
+
+
+def remote_cover(url):
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != 'https' or parsed.hostname not in ('image.tmdb.org', 's4.anilist.co') or parsed.port not in (None, 443) or parsed.username:
+        raise ValueError('Endereço de capa não permitido.')
+    # Redirects are refused to keep all network destinations on the allowlist.
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+    try:
+        with urllib.request.build_opener(NoRedirect).open(url, timeout=20) as response:
+            return save_cover(response.read(5 * 1024 * 1024 + 1))
+    except (urllib.error.URLError, TimeoutError):
+        raise ValueError('Não foi possível baixar a capa. Você pode cadastrar sem ela e enviar uma imagem depois.')
+
+
+class Handler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(ROOT / 'static'), **kwargs)
+
+    def end_headers(self):
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'same-origin')
+        self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https://image.tmdb.org https://s4.anilist.co; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'")
+        self.send_header('Cache-Control', 'no-store')
+        super().end_headers()
+
+    def authorized(self):
+        if not PASSWORD:
+            return True
+        supplied = self.headers.get('Authorization', '')
+        try:
+            credential = base64.b64decode(supplied.removeprefix('Basic ')).decode().split(':', 1)
+            ok = len(credential) == 2 and hmac.compare_digest(credential[0], 'filmik') and hmac.compare_digest(credential[1], PASSWORD)
+        except (ValueError, UnicodeError):
+            ok = False
+        if not ok:
+            self.send_response(401)
+            self.send_header('WWW-Authenticate', 'Basic realm="Filmik", charset="UTF-8"')
+            self.end_headers()
+        return ok
+
+    def reply(self, value, status=200):
+        body = json.dumps(value, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == '/healthz':
+            return self.reply({'ok': True})
+        if not self.authorized():
+            return
+        path = urllib.parse.urlsplit(self.path).path
+        try:
+            with connect() as db:
+                if path == '/api/state':
+                    return self.reply(state(db))
+                if path == '/api/settings':
+                    configured = bool(os.environ.get('TMDB_TOKEN') or db.execute("SELECT 1 FROM settings WHERE key='tmdb_token' AND value!=''").fetchone())
+                    return self.reply({'tmdb_configured': configured})
+                if path == '/api/search':
+                    params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                    return self.reply(search(db, params.get('q', [''])[0], params.get('kind', ['filme'])[0]))
+                if path == '/api/catalog':
+                    params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                    return self.reply(catalog_details(db, params.get('kind', [''])[0], params.get('id', [''])[0]))
+                if path == '/api/export':
+                    data = state(db)
+                    data['version'] = 1
+                    data['covers'] = {w['cover']: base64.b64encode((DATA / w['cover'].lstrip('/')).read_bytes()).decode() for w in data['works'] if w['cover'] and (DATA / w['cover'].lstrip('/')).is_file()}
+                    return self.reply(data)
+            if path.startswith('/api/'):
+                return self.reply({'error': 'Endereço não encontrado.'}, 404)
+            if path.startswith('/covers/'):
+                if not re.fullmatch(r'/covers/[a-f0-9]{64}\.(jpg|png|webp)', path):
+                    return self.send_error(404)
+                cover = DATA / path.lstrip('/')
+                if not cover.is_file():
+                    return self.send_error(404)
+                body = cover.read_bytes()
+                self.send_response(200)
+                self.send_header('Content-Type', {'.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp'}[cover.suffix])
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            return super().do_GET()
+        except ValueError as error:
+            self.reply({'error': str(error)}, 400)
+        except Exception:
+            self.log_error('Falha ao processar GET %s', path)
+            self.reply({'error': 'Não foi possível processar a solicitação.'}, 500)
+
+    def do_HEAD(self):
+        if self.authorized():
+            super().do_HEAD()
+
+    def mutate(self):
+        if not self.authorized():
+            return
+        if self.headers.get('X-Filmik') != '1':
+            return self.reply({'error': 'Solicitação inválida.'}, 403)
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 0 <= length <= 50 * 1024 * 1024:
+                return self.reply({'error': 'Arquivo muito grande (máximo 50 MB).'}, 413)
+            raw = json.loads(self.rfile.read(length) or b'{}')
+            if not isinstance(raw, dict):
+                raise ValueError('Dados inválidos.')
+            path = urllib.parse.urlsplit(self.path).path
+            with connect() as db:
+                if path == '/api/settings' and self.command == 'POST':
+                    token = str(raw.get('tmdb_token', '')).strip()
+                    if len(token) > 2000 or '\n' in token or '\r' in token:
+                        raise ValueError('Token inválido.')
+                    db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', ('tmdb_token', token))
+                    db.commit()
+                    return self.reply({'ok': True})
+                if path == '/api/cover' and self.command == 'POST':
+                    try:
+                        cover = save_cover(base64.b64decode(raw.get('data', ''), validate=True)) if 'data' in raw else remote_cover(raw.get('url', ''))
+                    except (TypeError, base64.binascii.Error):
+                        raise ValueError('Imagem inválida.')
+                    return self.reply({'cover': cover})
+                if path == '/api/restore' and self.command == 'POST':
+                    if raw.get('version') != 1 or not isinstance(raw.get('works'), list) or not isinstance(raw.get('sessions'), list):
+                        raise ValueError('Backup Filmik inválido.')
+                    works = [(number(w.get('id'), 'ID', 1, 2**31, integer=True), clean_work(w)) for w in raw['works']]
+                    sessions = [clean_session(s) for s in raw['sessions']]
+                    covers = raw.get('covers', {})
+                    if not isinstance(covers, dict):
+                        raise ValueError('Capas inválidas.')
+                    for name, encoded in covers.items():
+                        if save_cover(base64.b64decode(encoded, validate=True)) != name:
+                            raise ValueError('Capa do backup inválida.')
+                    # Keep a database snapshot before replacing the library.
+                    snapshot = DATA / ('antes-restauracao-' + dt.datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + secrets.token_hex(3) + '.sqlite3')
+                    with closing(sqlite3.connect(snapshot)) as backup:
+                        db.backup(backup)
+                    db.execute('DELETE FROM sessions')
+                    db.execute('DELETE FROM works')
+                    for work_id, w in works:
+                        db.execute(f"INSERT INTO works (id,{','.join(FIELDS)}) VALUES ({','.join('?' for _ in range(len(FIELDS)+1))})", [work_id, *w.values()])
+                    for s in sessions:
+                        db.execute(f"INSERT INTO sessions ({','.join(s)}) VALUES ({','.join('?' for _ in s)})", list(s.values()))
+                    db.commit()
+                    return self.reply({'ok': True})
+                match = re.fullmatch(r'/api/(works|sessions)(?:/(\d+))?', path)
+                if not match:
+                    return self.reply({'error': 'Endereço não encontrado.'}, 404)
+                table, record_id = match.groups()
+                if self.command == 'DELETE' and record_id:
+                    changed = db.execute(f'DELETE FROM {table} WHERE id=?', (record_id,)).rowcount
+                    db.commit()
+                    return self.reply({'ok': bool(changed)}, 200 if changed else 404)
+                if self.command not in ('POST', 'PUT') or (self.command == 'PUT' and not record_id) or (self.command == 'POST' and record_id):
+                    return self.reply({'error': 'Método inválido.'}, 405)
+                values = clean_work(raw) if table == 'works' else clean_session(raw)
+                if table == 'sessions':
+                    work = db.execute('SELECT kind FROM works WHERE id=?', (values['work_id'],)).fetchone()
+                    if not work:
+                        raise ValueError('Obra não encontrada.')
+                    if work['kind'] == 'filme':
+                        values.update(season=1, episode_start=1, episode_end=1)
+                if record_id:
+                    changed = db.execute(f"UPDATE {table} SET {','.join(k+'=?' for k in values)} WHERE id=?", [*values.values(), record_id]).rowcount
+                    if not changed:
+                        return self.reply({'error': 'Registro não encontrado.'}, 404)
+                else:
+                    record_id = db.execute(f"INSERT INTO {table} ({','.join(values)}) VALUES ({','.join('?' for _ in values)})", list(values.values())).lastrowid
+                db.commit()
+                return self.reply({'id': int(record_id)})
+        except sqlite3.IntegrityError:
+            self.reply({'error': 'Obra já cadastrada ou referência inválida no backup.'}, 409)
+        except (ValueError, TypeError, KeyError) as error:
+            self.reply({'error': str(error) or 'Dados inválidos.'}, 400)
+        except Exception:
+            self.log_error('Falha ao salvar dados')
+            self.reply({'error': 'Não foi possível salvar. Confira o espaço e as permissões do armazenamento.'}, 500)
+
+    do_POST = mutate
+    do_PUT = mutate
+    do_DELETE = mutate
+
+
+if __name__ == '__main__':
+    init_db()
+    host = os.environ.get('FILMIK_HOST', '127.0.0.1')
+    port = int(os.environ.get('PORT', '3080'))
+    print(f'Filmik disponível em http://{host}:{port}', flush=True)
+    ThreadingHTTPServer((host, port), Handler).serve_forever()
