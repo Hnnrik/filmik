@@ -18,7 +18,7 @@ async function setup(hash='biblioteca'){
   const state={works:[work(1,'Filme de ação','Ação, Aventura','Favoritos','concluido'),work(2,'História misteriosa','Mistério','','assistindo'),work(3,'Drama para rever','Drama','Rever')],sessions:[],categories:['Ação','Aventura','Drama','Ficção científica','Mistério'],lists:['Favoritos','Rever']};
   const requests=[];
   win.fetch=async(url,options={})=>{
-    const body=options.body?JSON.parse(options.body):null;requests.push({url,body});
+    const body=options.body?JSON.parse(options.body):null;requests.push({url,body,method:options.method});
     let result;
     if(url==='/api/state')result=structuredClone(state);
     else if(url==='/api/tags'){
@@ -29,9 +29,12 @@ async function setup(hash='biblioteca'){
     }else if(url==='/api/lists/members'){
       for(const w of state.works){const tags=w.lists.split(',').map(x=>x.trim()).filter(x=>x&&x!==body.name);if(body.work_ids.includes(w.id))tags.push(body.name);w.lists=tags.join(', ');}
       result={ok:true};
+    }else if(url==='/api/lists/member'||url==='/api/lists'){
+      for(const w of state.works){if(url==='/api/lists'||w.id===body.work_id)w.lists=w.lists.split(',').map(x=>x.trim()).filter(x=>x&&x!==body.name).join(', ');}
+      if(url==='/api/lists')state.lists=state.lists.filter(n=>n!==body.name);result={ok:true};
     }else if(url==='/api/works'){
-      const id=Math.max(...state.works.map(w=>w.id))+1;state.works.push({...body,id,progress:0});result={id};
-    }else if(url==='/api/sessions'){const id=state.sessions.length+1;state.sessions.push({...body,id,work_id:Number(body.work_id),rating:body.rating===''?null:Number(body.rating)});result={id};}
+      const id=Math.max(...state.works.map(w=>w.id))+1;state.works.push({...body,id,status:'quero-assistir',progress:0});result={id};
+    }else if(url==='/api/sessions'){const id=state.sessions.length+1;state.sessions.push({...body,id,work_id:Number(body.work_id),rating:body.rating===''?null:Number(body.rating)});state.works.find(w=>w.id===Number(body.work_id)).status=body.status;result={id};}
     else if(url==='/api/search?q=Interestelar&kind=filme')result=[{title:'Interestelar',kind:'filme',source:'tmdb',source_id:'157336',remote_cover:'https://image.tmdb.org/t/p/w500/example.jpg'}];
     else if(url.startsWith('/api/catalog?'))result={genres:'Ficção científica',remote_cover:'https://image.tmdb.org/t/p/w500/example.jpg'};
     else throw new Error('Requête inattendue: '+url);
@@ -123,4 +126,31 @@ test('importação mostra prévia e solicita salvar a capa no servidor junto da 
   const x=await setup();t.after(()=>x.dom.window.close());x.$('#add-work').click();x.input('#search-form input[name=q]','Interestelar');x.submit('#search-form');await until(()=>x.$('[data-result]'));x.$('[data-result]').click();await until(()=>x.$('.cover-preview'));
   assert.match(x.$('.cover-preview').src,/image.tmdb.org/);assert.equal(x.$('input[name=lists]'),null);x.submit('#work-form');await until(()=>x.requests.some(r=>r.url==='/api/works'));
   const request=x.requests.find(r=>r.url==='/api/works');assert.equal(request.body.fetch_cover,true);assert.match(request.body.remote_cover,/example.jpg/);assert.equal(request.body.rating,undefined);assert.equal(request.body.review,undefined);
+});
+
+test('remover uma obra da lista não apaga a obra e excluir a lista preserva a biblioteca',async t=>{
+  const x=await setup('listas/Favoritos');t.after(()=>x.dom.window.close());
+  assert.ok(x.$('[data-remove-member="1"]'));x.$('[data-remove-member="1"]').click();
+  await until(()=>!x.$('#list-collection [data-work]'));
+  assert.equal(x.state.works.length,3);assert.equal(x.state.works[0].lists,'');assert.ok(x.state.lists.includes('Favoritos'));
+  x.$('#list-delete').click();await until(()=>x.win.location.hash==='#listas');
+  assert.equal(x.state.works.length,3);assert.deepEqual(x.state.lists,['Rever']);assert.equal(x.$('#page h1').textContent,'Minhas listas');
+});
+
+test('cancelar exclusão da lista não envia a solicitação',async t=>{
+  const x=await setup('listas/Favoritos');t.after(()=>x.dom.window.close());x.win.confirm=()=>false;x.$('#list-delete').click();await tick();
+  assert.ok(!x.requests.some(r=>r.url==='/api/lists'));assert.ok(x.state.lists.includes('Favoritos'));
+});
+
+test('cadastro não mostra status e sessão salva e exibe o status escolhido',async t=>{
+  const x=await setup();t.after(()=>x.dom.window.close());x.$('#add-work').click();x.$('#manual-work').click();assert.equal(x.$('#f-status'),null);assert.equal(x.$('#work-form select[name=status]'),null);
+  x.$('#close-modal').click();x.$('[data-work="1"]').click();x.$('#log-work').click();
+  x.$('#session-status').value='pausado';x.input('#f-comment','Parei por enquanto');x.submit('#session-form');await until(()=>x.requests.some(r=>r.url==='/api/sessions'));await until(()=>!x.$('#modal').open);
+  assert.equal(x.state.works[0].status,'pausado');assert.equal(x.state.sessions[0].status,'pausado');
+  x.$('[data-work="1"]').click();assert.match(x.$('.session-status').textContent,/Pausado/);
+});
+
+test('trocar a obra da sessão seleciona o status atual da nova obra',async t=>{
+  const x=await setup();t.after(()=>x.dom.window.close());x.$('[data-work="1"]').click();x.$('#log-work').click();
+  assert.equal(x.$('#session-status').value,'concluido');x.$('#session-work').value='2';x.$('#session-work').dispatchEvent(new x.win.Event('change'));assert.equal(x.$('#session-status').value,'assistindo');
 });

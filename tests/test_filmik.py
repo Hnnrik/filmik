@@ -179,6 +179,8 @@ class FilmikTests(unittest.TestCase):
         work_id=self.work(status='concluido',review='Preservada')
         self.session(work_id)
         with server.connect() as db:
+            db.execute("UPDATE works SET status='concluido', base_status='concluido' WHERE id=?", (work_id,))
+            db.execute('UPDATE sessions SET status=NULL, status_order=0')
             db.execute('DROP TABLE tag_catalog')
             db.execute('UPDATE works SET genres=?, lists=? WHERE id=?',('Action, Mistério','Meus favoritos',work_id))
         server.init_db()
@@ -268,6 +270,81 @@ class FilmikTests(unittest.TestCase):
                 redirect.redirect_request(request,None,302,'Redirect',{},'http://127.0.0.1/private')
             redirected=redirect.redirect_request(request,None,302,'Redirect',{},'https://image.tmdb.org/t/p/original/example.jpg')
             self.assertEqual(redirected.host,'image.tmdb.org')
+
+    def test_new_work_always_starts_in_watchlist(self):
+        work_id=self.work(status='concluido')
+        work=self.request('/api/state')[1]['works'][0]
+        self.assertEqual((work['status'],work['base_status']),('quero-assistir','quero-assistir'))
+        self.request('/api/works/'+str(work_id),'PUT',{'title':'Título alterado','kind':'anime','status':'abandonado'})
+        self.assertEqual(self.request('/api/state')[1]['works'][0]['status'],'quero-assistir')
+
+    def test_session_status_snapshot_last_saved_wins_even_for_backdated_session(self):
+        work_id=self.work()
+        first=self.session(work_id,status='assistindo')[1]['id']
+        second=self.session(work_id,date='2026-01-01',status='pausado')[1]['id']
+        state=self.request('/api/state')[1]
+        self.assertEqual(state['works'][0]['status'],'pausado')
+        self.assertEqual({s['id']:s['status'] for s in state['sessions']},{first:'assistindo',second:'pausado'})
+        self.request('/api/sessions/'+str(first),'PUT',{'work_id':work_id,'date':'2026-12-08','status':'concluido'})
+        self.assertEqual(self.request('/api/state')[1]['works'][0]['status'],'concluido')
+        self.request('/api/sessions/'+str(first),'DELETE',{})
+        self.assertEqual(self.request('/api/state')[1]['works'][0]['status'],'pausado')
+        self.request('/api/sessions/'+str(second),'DELETE',{})
+        self.assertEqual(self.request('/api/state')[1]['works'][0]['status'],'quero-assistir')
+
+    def test_status_validation_and_backup_keep_save_order(self):
+        work_id=self.work()
+        self.assertEqual(self.session(work_id,status='invalid')[0],400)
+        self.session(work_id,status='assistindo')
+        self.session(work_id,date='2020-01-01',status='abandonado')
+        backup=self.request('/api/export')[1]
+        self.assertEqual(self.request('/api/restore','POST',backup)[0],200)
+        state=self.request('/api/state')[1]
+        self.assertEqual(state['works'][0]['status'],'abandonado')
+        server.init_db()
+        self.assertEqual(self.request('/api/state')[1]['works'][0]['status'],'abandonado')
+
+    def test_removing_member_and_deleting_list_preserve_works_sessions_other_lists(self):
+        first=self.work(lists='Favoritos, Rever',rating=9,review='Resenha')
+        second=self.work(title='Segunda obra',lists='Favoritos')
+        self.session(first,status='concluido',rating=4)
+        self.assertEqual(self.request('/api/lists/member','DELETE',{'name':'favoritos','work_id':first})[0],200)
+        state=self.request('/api/state')[1]
+        self.assertEqual(next(w for w in state['works'] if w['id']==first)['lists'],'Rever')
+        self.assertIn('Favoritos',state['lists'])
+        self.assertEqual(self.request('/api/lists','DELETE',{'name':'Favoritos'})[0],200)
+        server.init_db()
+        state=self.request('/api/state')[1]
+        self.assertEqual(len(state['works']),2)
+        self.assertEqual(len(state['sessions']),1)
+        self.assertNotIn('Favoritos',state['lists'])
+        self.assertIn('Rever',state['lists'])
+        self.assertEqual(next(w for w in state['works'] if w['id']==second)['lists'],'')
+        self.assertEqual(state['sessions'][0]['status'],'concluido')
+
+    def test_upgrade_does_not_invent_status_for_old_sessions(self):
+        work_id=self.work()
+        self.session(work_id)
+        with server.connect() as db:
+            db.execute('ALTER TABLE sessions DROP COLUMN status')
+            db.execute('ALTER TABLE sessions DROP COLUMN status_order')
+            db.execute('ALTER TABLE works DROP COLUMN base_status')
+            db.execute("UPDATE works SET status='pausado'")
+        server.init_db()
+        state=self.request('/api/state')[1]
+        self.assertIsNone(state['sessions'][0]['status'])
+        self.assertEqual(state['works'][0]['status'],'pausado')
+        session_id=self.session(work_id,status='concluido')[1]['id']
+        self.request('/api/sessions/'+str(session_id),'DELETE',{})
+        self.assertEqual(self.request('/api/state')[1]['works'][0]['status'],'pausado')
+
+    def test_moving_a_session_recalculates_both_works(self):
+        first=self.work()
+        second=self.work(title='Outra')
+        session_id=self.session(first,status='assistindo')[1]['id']
+        self.request('/api/sessions/'+str(session_id),'PUT',{'work_id':second,'date':'2026-12-09','status':'concluido'})
+        statuses={w['id']:w['status'] for w in self.request('/api/state')[1]['works']}
+        self.assertEqual(statuses,{first:'quero-assistir',second:'concluido'})
 
 
 if __name__ == '__main__':

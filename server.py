@@ -61,6 +61,14 @@ def init_db():
           name TEXT NOT NULL, name_key TEXT NOT NULL,
           PRIMARY KEY(kind, name_key));
         ''')
+        session_columns = {r['name'] for r in db.execute('PRAGMA table_info(sessions)')}
+        if 'status' not in session_columns:
+            db.execute('ALTER TABLE sessions ADD COLUMN status TEXT')
+        if 'status_order' not in session_columns:
+            db.execute('ALTER TABLE sessions ADD COLUMN status_order INTEGER NOT NULL DEFAULT 0')
+        if 'base_status' not in {r['name'] for r in db.execute('PRAGMA table_info(works)')}:
+            db.execute('ALTER TABLE works ADD COLUMN base_status TEXT')
+        db.execute('UPDATE works SET base_status=status WHERE base_status IS NULL')
         seed_categories(db)
         # Register legacy comma-separated values, preserving existing works and sessions.
         for row in db.execute('SELECT id, genres, lists FROM works').fetchall():
@@ -175,10 +183,22 @@ def clean_session(raw, rating_scale=5):
     if rating_scale not in (5, 10):
         raise ValueError('Escala de avaliação inválida.')
     rating = number(raw.get('rating'), 'Nota', 0, rating_scale, True)
+    status = raw.get('status')
+    if status is not None and status not in STATUSES:
+        raise ValueError('Status da sessão inválido.')
     return dict(work_id=number(raw.get('work_id'), 'Obra', 1, 2**31, integer=True), date=str(date),
                 season=number(raw.get('season', 1), 'Temporada', 1, 10000, integer=True),
                 episode_start=start, episode_end=end, rating=rating * 10 / rating_scale if rating is not None else None,
-                comment=comment.strip(), rewatch=int(bool(raw.get('rewatch', False))))
+                comment=comment.strip(), rewatch=int(bool(raw.get('rewatch', False))), status=status,
+                status_order=number(raw.get('status_order', 0), 'Ordem do status', 0, 2**53, integer=True))
+
+
+def sync_status(db, work_id):
+    last = db.execute('SELECT status FROM sessions WHERE work_id=? AND status IS NOT NULL ORDER BY status_order DESC, id DESC LIMIT 1', (work_id,)).fetchone()
+    if last:
+        db.execute('UPDATE works SET status=? WHERE id=?', (last['status'], work_id))
+    else:
+        db.execute("UPDATE works SET status=COALESCE(base_status, 'quero-assistir') WHERE id=?", (work_id,))
 
 
 def state(db):
@@ -442,6 +462,25 @@ class Handler(SimpleHTTPRequestHandler):
                         db.execute('UPDATE works SET lists=? WHERE id=?', (value, work['id']))
                     db.commit()
                     return self.reply({'ok': True})
+                if path in ('/api/lists', '/api/lists/member') and self.command == 'DELETE':
+                    name = clean_tag(raw.get('name'))
+                    key = tag_key(name)
+                    if not db.execute("SELECT 1 FROM tag_catalog WHERE kind='list' AND name_key=?", (key,)).fetchone():
+                        return self.reply({'error': 'Lista não encontrada.'}, 404)
+                    if path == '/api/lists/member':
+                        work_id = number(raw.get('work_id'), 'Obra', 1, 2**31, integer=True)
+                        works = db.execute('SELECT id, lists FROM works WHERE id=?', (work_id,)).fetchall()
+                        if not works:
+                            return self.reply({'error': 'Obra não encontrada.'}, 404)
+                    else:
+                        works = db.execute('SELECT id, lists FROM works').fetchall()
+                    for work in works:
+                        names = [n.strip() for n in work['lists'].split(',') if n.strip() and tag_key(n.strip()) != key]
+                        db.execute('UPDATE works SET lists=? WHERE id=?', (', '.join(names), work['id']))
+                    if path == '/api/lists':
+                        db.execute("DELETE FROM tag_catalog WHERE kind='list' AND name_key=?", (key,))
+                    db.commit()
+                    return self.reply({'ok': True})
                 if path == '/api/settings' and self.command == 'POST':
                     token = str(raw.get('tmdb_token', '')).strip()
                     if len(token) > 2000 or '\n' in token or '\r' in token:
@@ -465,6 +504,9 @@ class Handler(SimpleHTTPRequestHandler):
                         for name in names:
                             clean_tag(name)
                     works = [(number(w.get('id'), 'ID', 1, 2**31, integer=True), clean_work(w)) for w in raw['works']]
+                    base_statuses = {w['id']: w.get('base_status') or w.get('status', 'quero-assistir') for w in raw['works']}
+                    if any(value not in STATUSES for value in base_statuses.values()):
+                        raise ValueError('Status original da obra inválido.')
                     sessions = [clean_session(s, raw.get('rating_scale', 10)) for s in raw['sessions']]
                     covers = raw.get('covers', {})
                     if not isinstance(covers, dict):
@@ -487,16 +529,26 @@ class Handler(SimpleHTTPRequestHandler):
                         w['genres'] = register_tags(db, 'category', w['genres'])
                         w['lists'] = register_tags(db, 'list', w['lists'])
                         db.execute(f"INSERT INTO works (id,{','.join(FIELDS)}) VALUES ({','.join('?' for _ in range(len(FIELDS)+1))})", [work_id, *w.values()])
+                        db.execute('UPDATE works SET base_status=? WHERE id=?', (base_statuses[work_id], work_id))
                     for s in sessions:
                         db.execute(f"INSERT INTO sessions ({','.join(s)}) VALUES ({','.join('?' for _ in s)})", list(s.values()))
+                    for work_id, _ in works:
+                        sync_status(db, work_id)
                     db.commit()
                     return self.reply({'ok': True})
                 match = re.fullmatch(r'/api/(works|sessions)(?:/(\d+))?', path)
                 if not match:
                     return self.reply({'error': 'Endereço não encontrado.'}, 404)
                 table, record_id = match.groups()
+                old_session = None
+                if table == 'sessions':
+                    db.execute('BEGIN IMMEDIATE')
+                    if record_id:
+                        old_session = db.execute('SELECT * FROM sessions WHERE id=?', (record_id,)).fetchone()
                 if self.command == 'DELETE' and record_id:
                     changed = db.execute(f'DELETE FROM {table} WHERE id=?', (record_id,)).rowcount
+                    if old_session:
+                        sync_status(db, old_session['work_id'])
                     db.commit()
                     return self.reply({'ok': bool(changed)}, 200 if changed else 404)
                 if self.command not in ('POST', 'PUT') or (self.command == 'PUT' and not record_id) or (self.command == 'POST' and record_id):
@@ -505,6 +557,9 @@ class Handler(SimpleHTTPRequestHandler):
                     previous = db.execute('SELECT * FROM works WHERE id=?', (record_id,)).fetchone()
                     if previous:
                         raw = {**dict(previous), **raw}
+                        raw['status'] = previous['status']
+                if table == 'works' and not record_id:
+                    raw['status'] = 'quero-assistir'
                 values = clean_work(raw) if table == 'works' else clean_session(raw)
                 if table == 'works':
                     if raw.get('fetch_cover') and not values['cover']:
@@ -515,9 +570,12 @@ class Handler(SimpleHTTPRequestHandler):
                     values['genres'] = register_tags(db, 'category', values['genres'])
                     values['lists'] = register_tags(db, 'list', values['lists'])
                 if table == 'sessions':
-                    work = db.execute('SELECT kind FROM works WHERE id=?', (values['work_id'],)).fetchone()
+                    work = db.execute('SELECT kind, status FROM works WHERE id=?', (values['work_id'],)).fetchone()
                     if not work:
                         raise ValueError('Obra não encontrada.')
+                    if values['status'] is None:
+                        values['status'] = old_session['status'] if old_session and old_session['status'] else work['status']
+                    values['status_order'] = db.execute('SELECT COALESCE(MAX(status_order),0)+1 FROM sessions').fetchone()[0]
                     if work['kind'] == 'filme':
                         values.update(season=1, episode_start=1, episode_end=1)
                 if record_id:
@@ -526,6 +584,12 @@ class Handler(SimpleHTTPRequestHandler):
                         return self.reply({'error': 'Registro não encontrado.'}, 404)
                 else:
                     record_id = db.execute(f"INSERT INTO {table} ({','.join(values)}) VALUES ({','.join('?' for _ in values)})", list(values.values())).lastrowid
+                if table == 'sessions':
+                    sync_status(db, values['work_id'])
+                    if old_session and old_session['work_id'] != values['work_id']:
+                        sync_status(db, old_session['work_id'])
+                else:
+                    db.execute("UPDATE works SET base_status=COALESCE(base_status, 'quero-assistir') WHERE id=?", (record_id,))
                 db.commit()
                 return self.reply({'id': int(record_id)})
         except sqlite3.IntegrityError:
