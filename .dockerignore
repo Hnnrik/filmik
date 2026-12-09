@@ -9,3 +9,4 @@ filmik-biblioteca
 *.zip
 .qa-*
 preview.png
+node_modules

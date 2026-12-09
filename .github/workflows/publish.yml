@@ -24,10 +24,18 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: '3.13'
+      - name: Configurar Node para os testes da interface
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Instalar dependências de teste
+        run: npm ci --no-audit --no-fund
       - name: Testar biblioteca e pacote Umbrel
         run: |
           python -m unittest discover -s tests -v
           node --check static/app.js
+          npm test
       - name: Habilitar construção para Raspberry Pi
         uses: docker/setup-qemu-action@v3
       - name: Configurar Docker Buildx
@@ -45,11 +53,11 @@ jobs:
           platforms: linux/arm64,linux/amd64
           push: true
           tags: |
-            ghcr.io/hnnrik/filmik:0.1.0
+            ghcr.io/hnnrik/filmik:0.2.0
             ghcr.io/hnnrik/filmik:latest
           labels: |
             org.opencontainers.image.title=Filmik
-            org.opencontainers.image.version=0.1.0
+            org.opencontainers.image.version=0.2.0
             org.opencontainers.image.source=https://github.com/Hnnrik/filmik
           cache-from: type=gha
           cache-to: type=gha,mode=max

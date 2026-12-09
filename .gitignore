@@ -5,3 +5,4 @@ __pycache__/
 umbrel-store/
 .qa-*
 preview.png
+node_modules/

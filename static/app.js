@@ -3,13 +3,17 @@ const $ = (s, root = document) => root.querySelector(s);
 const $$ = (s, root = document) => [...root.querySelectorAll(s)];
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const kinds = {filme:'Filme', serie:'Série', anime:'Anime'};
-const statuses = {'quero-assistir':'Quero assistir', assistindo:'Assistindo', pausado:'Pausado', concluido:'Concluído', abandonado:'Abandonado'};
-let data = {works:[],sessions:[]}, filters = {kind:'',q:'',status:'',sort:'recent',list:''};
+const statuses = {'quero-assistir':'Quero assistir', assistindo:'Assistindo', pausado:'Pausado', concluido:'Já assistido', abandonado:'Abandonado'};
+let data = {works:[],sessions:[],categories:[],lists:[]}, filters = {kind:'',q:'',status:'',sort:'recent',category:''};
 let page = 'biblioteca', toastTimer;
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
 const dateLabel = date => new Date(date + 'T12:00:00').toLocaleDateString('pt-BR');
 const score = n => n == null ? '—' : Number(n).toLocaleString('pt-BR', {maximumFractionDigits:1});
 const listNames = w => w.lists.split(',').map(x=>x.trim()).filter(Boolean);
+const categoryNames = w => (w.genres||'').split(',').map(x=>x.trim()).filter(Boolean);
+const tagKey = value => value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLocaleLowerCase().trim();
+const splitTags = value => String(value||'').split(',').map(x=>x.trim()).filter(Boolean);
+function selectedList() { try { return location.hash.startsWith('#listas/') ? decodeURIComponent(location.hash.slice(8)) : ''; } catch { return ''; } }
 async function api(path, method='GET', body) {
   const response = await fetch('/api/' + path, {method, headers:{'Content-Type':'application/json','X-Filmik':'1'}, ...(body === undefined ? {} : {body:JSON.stringify(body)})});
   const result = await response.json();
@@ -24,25 +28,25 @@ async function submit(form, action) { const b=$('button[type=submit]',form); if(
 async function refresh() { data=await api('state'); render(); }
 function heading(title,subtitle,extra='') { return `<div class="page-heading"><div><h1>${title}</h1><p class="subtle">${subtitle}</p></div>${extra}</div>`; }
 function stat(label,value,note) {return `<div class="stat"><span class="label">${label}</span><strong>${value}</strong><small>${note}</small></div>`;}
-function stats() {const rated=data.works.filter(w=>w.rating!=null);return `<div class="stats">${stat('Na sua biblioteca',data.works.length,'Histórias para guardar')}${stat('Assistindo agora',data.works.filter(w=>w.status==='assistindo').length,'Uma sessão de cada vez')}${stat('Obras concluídas',data.works.filter(w=>w.status==='concluido').length,'Do início aos créditos')}${stat('Sua nota média',rated.length?score(rated.reduce((a,w)=>a+w.rating,0)/rated.length):'—',`${rated.length} obras avaliadas`)}</div>`;}
+function stats() {const rated=data.works.filter(w=>w.rating!=null);return `<div class="stats">${stat('Na sua biblioteca',data.works.length,'Histórias para guardar')}${stat('Assistindo agora',data.works.filter(w=>w.status==='assistindo').length,'Uma sessão de cada vez')}${stat('Já assistidos',data.works.filter(w=>w.status==='concluido').length,'Do início aos créditos')}${stat('Sua nota média',rated.length?score(rated.reduce((a,w)=>a+w.rating,0)/rated.length):'—',`${rated.length} obras avaliadas`)}</div>`;}
 function poster(w) {return `<div class="poster">${w.cover?`<img src="${esc(w.cover)}" alt="Capa de ${esc(w.title)}" loading="lazy">`:`<span class="placeholder">${esc(w.title)}</span>`}<span class="type">${kinds[w.kind]}</span>${w.rating!=null?`<span class="rating">★ ${score(w.rating)}</span>`:''}</div>`;}
 function card(w) {return `<button class="card" data-work="${w.id}">${poster(w)}<h3>${esc(w.title)}</h3><div class="meta"><span>${w.year||'Sem ano'}</span><span>${statuses[w.status]}</span></div>${w.kind!=='filme'&&w.total_episodes?`<div class="progress"><span style="width:${Math.min(100,w.progress/w.total_episodes*100)}%"></span></div><div class="subtle">${w.progress} / ${w.total_episodes} episódios</div>`:''}</button>`;}
 function empty(title,text,button='Adicionar uma obra') {return `<div class="empty"><div class="empty-icon">▦</div><h2>${title}</h2><p>${text}</p>${button?`<button class="primary" data-add>${button}</button>`:''}</div>`;}
 function bindCards(root=document) {$$('[data-work]',root).forEach(b=>b.onclick=e=>{e.preventDefault();detail(Number(b.dataset.work));});$$('[data-add]',root).forEach(b=>b.onclick=addWork);}
 function renderLibrary() {
-  $('#page').innerHTML=heading(filters.list?esc(filters.list):'Sua biblioteca',filters.list?'Uma seleção das suas histórias.':'Cada história tem seu lugar. Este é o seu.',`<div class="heading-note">A próxima boa história<br>começa com <strong>um play.</strong></div>`)+stats()+
+  $('#page').innerHTML=heading('Sua biblioteca','Cada história tem seu lugar. Este é o seu.',`<div class="heading-note">A próxima boa história<br>começa com <strong>um play.</strong></div>`)+stats()+
     `<div class="tabs">${[['','Todas as obras'],['filme','Filmes'],['serie','Séries'],['anime','Animes']].map(([key,label])=>`<button data-kind="${key}" class="${filters.kind===key?'active':''}">${label}<small>${data.works.filter(w=>!key||w.kind===key).length}</small></button>`).join('')}</div>
-    <div class="toolbar"><input id="filter-q" aria-label="Buscar na biblioteca" placeholder="Buscar na sua biblioteca…" value="${esc(filters.q)}"><select id="filter-status" aria-label="Filtrar por status"><option value="">Todos os status</option>${Object.entries(statuses).map(([k,v])=>`<option value="${k}" ${filters.status===k?'selected':''}>${v}</option>`).join('')}</select><select id="filter-sort" aria-label="Ordenar"><option value="recent">Adicionados recentemente</option><option value="title">Título: A a Z</option><option value="rating">Maior nota</option><option value="year">Mais recentes por ano</option></select>${filters.list?'<button id="clear-list" class="secondary">Sair da lista</button>':''}</div><div id="collection"></div>`;
+    <div class="toolbar"><input id="filter-q" aria-label="Buscar na biblioteca" placeholder="Buscar na sua biblioteca…" value="${esc(filters.q)}"><select id="filter-status" aria-label="Filtrar por status"><option value="">Todos os status</option>${Object.entries(statuses).map(([k,v])=>`<option value="${k}" ${filters.status===k?'selected':''}>${v}</option>`).join('')}</select><select id="filter-category" aria-label="Filtrar por categoria"><option value="">Todas as categorias</option>${data.categories.map(name=>`<option value="${esc(name)}" ${filters.category===name?'selected':''}>${esc(name)}</option>`).join('')}</select><select id="filter-sort" aria-label="Ordenar"><option value="recent">Adicionados recentemente</option><option value="title">Título: A a Z</option><option value="rating">Maior nota</option><option value="year">Mais recentes por ano</option></select></div><div id="collection"></div>`;
   $('#filter-sort').value=filters.sort;
   $$('[data-kind]').forEach(b=>b.onclick=()=>{filters.kind=b.dataset.kind;renderLibrary();});
   $('#filter-q').oninput=e=>{filters.q=e.target.value;renderCollection();};
   $('#filter-status').onchange=e=>{filters.status=e.target.value;renderCollection();};
+  $('#filter-category').onchange=e=>{filters.category=e.target.value;renderCollection();};
   $('#filter-sort').onchange=e=>{filters.sort=e.target.value;renderCollection();};
-  if($('#clear-list'))$('#clear-list').onclick=()=>{filters.list='';renderLibrary();};
   renderCollection();
 }
 function renderCollection() {
-  let works=data.works.filter(w=>(!filters.kind||w.kind===filters.kind)&&(!filters.status||w.status===filters.status)&&(!filters.list||listNames(w).includes(filters.list))&&`${w.title} ${w.genres}`.toLocaleLowerCase().includes(filters.q.toLocaleLowerCase()));
+  let works=data.works.filter(w=>(!filters.kind||w.kind===filters.kind)&&(!filters.status||w.status===filters.status)&&(!filters.category||categoryNames(w).some(c=>tagKey(c)===tagKey(filters.category)))&&tagKey(`${w.title} ${w.genres}`).includes(tagKey(filters.q)));
   if(filters.sort==='title')works.sort((a,b)=>a.title.localeCompare(b.title,'pt-BR'));
   if(filters.sort==='rating')works.sort((a,b)=>(b.rating??-1)-(a.rating??-1));
   if(filters.sort==='year')works.sort((a,b)=>(b.year||0)-(a.year||0));
@@ -66,6 +70,63 @@ function detail(id) {
   bindSessions($('#modal-body'),id);
 }
 function field(label,name,value='',type='text',extra='') {return `<div><label for="f-${name}">${label}</label><input id="f-${name}" name="${name}" type="${type}" value="${esc(value)}" ${extra}></div>`;}
+function tagPicker(host, name, label, initial, type) {
+  const selected=[...new Set(splitTags(initial))];
+  const options=()=>type==='category'?data.categories:data.lists;
+  const id='tags-'+name;
+  host.innerHTML=`<label for="${id}">${label}</label><div class="tag-picker"><div class="tag-values"></div><input id="${id}" class="tag-input" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${id}-options" autocomplete="off" placeholder="Digite para buscar ou criar…"><input type="hidden" name="${name}"><div class="tag-options" id="${id}-options" role="listbox" aria-label="Opções de ${label}" hidden></div></div><p class="subtle tag-help">Selecione várias opções. Use Enter para selecionar e × para remover.</p><p class="form-message" role="alert"></p>`;
+  const input=$('.tag-input',host), menu=$('.tag-options',host), hidden=$('input[type=hidden]',host);
+  let active=-1, choices=[], busy=false;
+  function sync() {
+    hidden.value=selected.join(', ');
+    $('.tag-values',host).innerHTML=selected.map((value,i)=>`<span class="tag-chip">${esc(value)}<button type="button" data-remove-tag="${i}" aria-label="Remover ${esc(value)}">×</button></span>`).join('');
+    $$('[data-remove-tag]',host).forEach(button=>button.onclick=()=>{selected.splice(Number(button.dataset.removeTag),1);sync();input.focus();draw();});
+  }
+  function hide() {menu.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');active=-1;}
+  function highlight() {
+    $$('[role=option]',menu).forEach((button,i)=>button.setAttribute('aria-selected',String(i===active)));
+    if(active>=0){const button=$$('[role=option]',menu)[active];input.setAttribute('aria-activedescendant',button.id);button.scrollIntoView?.({block:'nearest'});}
+    else input.removeAttribute('aria-activedescendant');
+  }
+  async function choose(index) {
+    if(busy||!choices[index])return;
+    busy=true;input.disabled=true;
+    const choice=choices[index];
+    try {
+      let value=choice.name;
+      if(choice.create) {
+        value=(await api('tags','POST',{type,name:value})).name;
+        const catalog=options();if(!catalog.some(x=>tagKey(x)===tagKey(value)))catalog.push(value);
+        catalog.sort((a,b)=>a.localeCompare(b,'pt-BR'));
+      }
+      if(!selected.some(x=>tagKey(x)===tagKey(value)))selected.push(value);
+      $('.form-message',host).textContent='';input.value='';sync();
+    } catch(error) {errorIn(host,error);}
+    finally {busy=false;input.disabled=false;input.focus();draw();}
+  }
+  function draw() {
+    const query=input.value.trim();
+    const available=options().filter(value=>!selected.some(x=>tagKey(x)===tagKey(value))&&tagKey(value).includes(tagKey(query)));
+    choices=available.slice(0,40).map(name=>({name,create:false}));
+    if(query&&!options().some(value=>tagKey(value)===tagKey(query))&&!selected.some(value=>tagKey(value)===tagKey(query)))choices.push({name:query,create:true});
+    active=-1;
+    menu.innerHTML=choices.length?choices.map((choice,i)=>`<button type="button" role="option" aria-selected="false" id="${id}-option-${i}" data-choice="${i}" class="${choice.create?'create-tag':''}">${choice.create?'＋ Criar ':''}${esc(choice.name)}</button>`).join(''):'<p class="subtle">Nenhuma opção disponível. Digite um novo nome para criar.</p>';
+    menu.hidden=false;input.setAttribute('aria-expanded','true');input.removeAttribute('aria-activedescendant');
+    $$('[data-choice]',menu).forEach(button=>{button.onmousedown=e=>e.preventDefault();button.onclick=()=>choose(Number(button.dataset.choice));});
+  }
+  input.onfocus=draw;input.oninput=draw;
+  input.onblur=()=>{setTimeout(()=>{if(!host.contains(document.activeElement))hide();},0);};
+  host.addEventListener('focusout',()=>setTimeout(()=>{if(!host.contains(document.activeElement))hide();},0));
+  input.onkeydown=e=>{
+    if(e.key==='Escape'){if(!menu.hidden){e.preventDefault();e.stopPropagation();hide();}return;}
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(menu.hidden)draw();if(choices.length){active=(active+(e.key==='ArrowDown'?1:-1)+choices.length)%choices.length;highlight();}}
+    if(e.key==='Enter'){e.preventDefault();if(!menu.hidden&&choices.length)choose(active<0?0:active);}
+    if(e.key==='Backspace'&&!input.value&&selected.length){selected.pop();sync();draw();}
+    if(e.key==='Tab')hide();
+  };
+  sync();
+  return {pending:()=>input.value.trim(), busy:()=>busy};
+}
 async function importWork(w) {
   if(w.source==='tmdb') {
     try { const details=await api('catalog?'+new URLSearchParams({kind:w.kind,id:w.source_id}));w={...w,...details}; }
@@ -74,15 +135,22 @@ async function importWork(w) {
   workForm(w);
 }
 function workForm(w={}) {
+  if(!w.id&&selectedList())w={...w,lists:[...new Set([...listNames({lists:w.lists||''}),selectedList()])].join(', ')};
   const selected = w.kind||'filme';
   showModal(w.id?'Editar ficha':'Nova obra',`<form id="work-form"><div class="form-grid">${field('Título *','title',w.title||'','text','required maxlength="1000"')}<div><label for="f-kind">Tipo</label><select id="f-kind" name="kind">${Object.entries(kinds).map(([k,v])=>`<option value="${k}" ${selected===k?'selected':''}>${v}</option>`).join('')}</select></div>${field('Ano','year',w.year??'','number','min="1800" max="2200"')}<div><label for="f-status">Status</label><select name="status" id="f-status">${Object.entries(statuses).map(([k,v])=>`<option value="${k}" ${w.status===k?'selected':''}>${v}</option>`).join('')}</select></div>${field('Sua nota (0 a 10)','rating',w.rating??'','number','min="0" max="10" step="0.1"')}${field('Total de episódios (séries / animes)','total_episodes',w.total_episodes||0,'number','min="0" max="100000"')}${field('Duração em minutos (filme ou episódio)','runtime',w.runtime||0,'number','min="0" max="10000"')}${field('Gêneros','genres',w.genres||'')}<div class="full">${field('Listas (separe os nomes por vírgulas)','lists',w.lists||'')}<p class="subtle">Ex.: Favoritos, Para o fim de semana</p></div><div class="full"><label for="cover-file">Capa · JPG, PNG ou WebP, até 5 MB</label><input id="cover-file" type="file" accept="image/jpeg,image/png,image/webp"><p id="cover-state" class="subtle">${w.cover?'Capa salva no servidor.':w.remote_cover?'A capa será baixada ao salvar.':'Opcional. Você pode adicionar uma capa depois.'}</p></div><div class="full"><label for="f-synopsis">Sinopse</label><textarea name="synopsis" id="f-synopsis" maxlength="50000">${esc(w.synopsis||'')}</textarea></div><div class="full"><label for="f-review">Sua resenha</label><textarea name="review" id="f-review" maxlength="50000" placeholder="O que você achou desta história?">${esc(w.review||'')}</textarea></div></div><div class="actions"><button type="button" id="cancel-form" class="secondary">Cancelar</button><button type="submit" class="primary">Salvar na biblioteca</button></div><p class="form-message" role="alert"></p></form>`);
   $('#cancel-form').onclick=closeModal;
+  const categoryHost=$('#f-genres').parentElement;
+  const listHost=$('#f-lists').parentElement.parentElement;
+  const categoryPicker=tagPicker(categoryHost,'genres','Categorias',w.genres||'','category');
+  const listPicker=tagPicker(listHost,'lists','Listas',w.lists||'','list');
   if(w.cover||w.remote_cover) {
     const label=document.createElement('label');label.className='checkbox';
     label.innerHTML='<input type="checkbox" id="without-cover"> Salvar sem capa';
     $('#cover-state').after(label);
   }
   $('#work-form').onsubmit=e=>{e.preventDefault();const form=e.target;submit(form,async()=>{
+    if(categoryPicker.busy()||listPicker.busy())throw new Error('Aguarde a criação da tag terminar.');
+    if(categoryPicker.pending()||listPicker.pending())throw new Error('Selecione ou crie a tag que você digitou antes de salvar.');
     const values=Object.fromEntries(new FormData(form));values.cover=w.cover||'';values.source=w.source||'';values.source_id=w.source_id||'';
     const file=$('#cover-file').files[0];
     if($('#without-cover')?.checked)values.cover='';
@@ -116,12 +184,39 @@ function renderStats() {
     $('#stats-content').innerHTML=`<div class="stats">${stat('Sessões registradas',sessions.length,`Em ${year}`)}${stat('Filmes assistidos',movies,'Inclui reassistidas')}${stat('Episódios assistidos',episodes,'Inclui reassistidas')}${stat('Tempo registrado',Math.floor(mins/60)+'h '+mins%60+'min','Somente obras com duração preenchida')}</div><div class="chart-grid"><section class="chart-panel"><h2>Atividade mensal</h2><p class="subtle">Sessões registradas por mês</p><div class="bars" role="img" aria-label="${months.map((n,i)=>names[i]+': '+n).join(', ')}">${months.map((n,i)=>`<div class="bar-wrap"><b>${n}</b><div class="bar" style="height:${n/max*140}px"></div><small>${names[i]}</small></div>`).join('')}</div></section><section class="chart-panel"><h2>Seu consumo por categoria</h2><p class="subtle">Quantidade de sessões</p><div class="distribution">${Object.values(kinds).map((k,i)=>`<div class="distribution-row"><span>${k}</span><div class="progress"><span style="width:${counts[i]/Math.max(1,...counts)*100}%"></span></div><span>${counts[i]}</span></div>`).join('')}</div></section></div><p class="subtle">As estatísticas anuais usam a data de cada sessão. O progresso da biblioteca considera episódios únicos por temporada, excluindo reassistidas.</p>`;};$('#stats-year').onchange=plot;plot();
 }
 function renderLists() {
-  const lists=[...new Set(data.works.flatMap(listNames))].sort((a,b)=>a.localeCompare(b,'pt-BR'));
-  $('#page').innerHTML=heading('Minhas listas','Agrupe histórias para cada momento.')+(lists.length?`<div class="grid">${lists.map((name,i)=>`<button class="list-card" data-list="${i}"><span class="subtle">☷ COLEÇÃO</span><strong>${esc(name)}</strong><small>${data.works.filter(w=>listNames(w).includes(name)).length} obras</small></button>`).join('')}</div>`:empty('Uma lista para cada vontade','Edite a ficha de uma obra e preencha o campo Listas. Você pode colocar a mesma obra em várias listas.',''));
-  $$('[data-list]').forEach(b=>b.onclick=()=>{filters={kind:'',q:'',status:'',sort:'recent',list:lists[Number(b.dataset.list)]};location.hash='biblioteca';});
+  const name=selectedList();
+  if(name){renderListDetail(name);return;}
+  const lists=data.lists;
+  $('#page').innerHTML=heading('Minhas listas','Agrupe histórias para cada momento.','<button id="create-list" class="primary">＋ Criar lista</button>')+(lists.length?`<div class="list-grid">${lists.map((name,i)=>`<button class="list-card" data-list="${i}"><span class="subtle">☷ COLEÇÃO</span><strong>${esc(name)}</strong><small>${data.works.filter(w=>listNames(w).includes(name)).length} obras</small></button>`).join('')}</div>`:empty('Uma lista para cada vontade','Crie uma lista e depois escolha as obras. Sua lista pode começar vazia.',''));
+  $('#create-list').onclick=createList;
+  $$('[data-list]').forEach(b=>b.onclick=()=>{location.hash='listas/'+encodeURIComponent(lists[Number(b.dataset.list)]);});
+}
+function createList() {
+  showModal('Criar lista',`<form id="create-list-form">${field('Nome da lista','name','','text','required maxlength="80" placeholder="Ex.: Favoritos de ficção científica"')}<p class="subtle">Depois de criar, você poderá adicionar obras da biblioteca ou cadastrar novas histórias.</p><div class="actions"><button type="submit" class="primary">Criar lista</button></div><p class="form-message" role="alert"></p></form>`);
+  $('#create-list-form').onsubmit=e=>{e.preventDefault();submit(e.target,async()=>{const result=await api('tags','POST',{type:'list',name:new FormData(e.target).get('name')});closeModal();await refresh();location.hash='listas/'+encodeURIComponent(result.name);toast('Lista criada.');});};
+}
+function renderListDetail(name) {
+  if(!data.lists.includes(name)) {
+    $('#page').innerHTML=heading('Lista não encontrada','Esta lista não está disponível na sua biblioteca.')+'<a class="text-link" href="#listas">Voltar para Minhas listas</a>';
+    return;
+  }
+  const works=data.works.filter(w=>listNames(w).includes(name));
+  $('#breadcrumb').textContent='Minhas listas / '+name;
+  $('#page').innerHTML=`<div class="list-back"><a class="text-link" href="#listas">Minhas listas</a><span> / ${esc(name)}</span></div>`+heading(esc(name),`${works.length} obras nesta coleção.`,`<button id="list-add" class="primary">＋ Adicionar obras</button>`)+`<div class="toolbar"><input id="list-search" type="search" aria-label="Buscar nesta lista" placeholder="Buscar nesta lista…"><button id="list-new-work" class="secondary">Cadastrar nova obra</button></div><div id="list-collection"></div>`;
+  const draw=()=>{const query=tagKey($('#list-search').value);const found=works.filter(w=>tagKey(w.title+' '+w.genres).includes(query));$('#list-collection').innerHTML=found.length?`<div class="grid">${found.map(card).join('')}</div>`:empty(works.length?'Nenhuma obra encontrada':'Sua lista está pronta para começar',works.length?'Experimente outro título.':'Clique em Adicionar obras para escolher da biblioteca, ou cadastre uma nova obra.','');bindCards($('#list-collection'));};
+  $('#list-search').oninput=draw;$('#list-add').onclick=()=>listMembers(name);$('#list-new-work').onclick=addWork;draw();
+}
+function listMembers(name) {
+  if(!data.works.length){addWork();return;}
+  const selected=new Set(data.works.filter(w=>listNames(w).includes(name)).map(w=>w.id));
+  showModal('Adicionar obras a '+name,`<form id="members-form"><label for="member-search">Buscar na biblioteca</label><input id="member-search" type="search" placeholder="Digite o título ou a categoria…"><p class="subtle" id="member-count"></p><div id="member-options" class="member-options"></div><div class="actions"><button id="member-new" type="button" class="secondary">Cadastrar nova obra</button><button type="submit" class="primary">Salvar seleção</button></div><p class="form-message" role="alert"></p></form>`);
+  const count=()=>{$('#member-count').textContent=`${selected.size} obras selecionadas. Desmarque uma obra para removê-la desta lista.`;};
+  const draw=()=>{const query=tagKey($('#member-search').value);const found=data.works.filter(w=>tagKey(w.title+' '+w.genres).includes(query));$('#member-options').innerHTML=found.length?found.map(w=>`<label class="member-option"><input type="checkbox" value="${w.id}" ${selected.has(w.id)?'checked':''}>${w.cover?`<img src="${esc(w.cover)}" alt="" loading="lazy">`:''}<span><strong>${esc(w.title)}</strong><small>${kinds[w.kind]} · ${w.year||'Sem ano'}</small></span></label>`).join(''):'<p class="subtle">Nenhuma obra encontrada. Você pode cadastrar uma nova obra.</p>';$$('input[type=checkbox]',$('#member-options')).forEach(input=>input.onchange=()=>{if(input.checked)selected.add(Number(input.value));else selected.delete(Number(input.value));count();});count();};
+  $('#member-search').oninput=draw;$('#member-new').onclick=addWork;
+  $('#members-form').onsubmit=e=>{e.preventDefault();submit(e.target,async()=>{await api('lists/members','PUT',{name,work_ids:[...selected]});closeModal();await refresh();toast('Lista atualizada.');});};draw();
 }
 async function renderSettings() {
-  $('#page').innerHTML=heading('Configurações','Sua biblioteca, sob seu controle.')+`<section class="settings-panel"><h2>Catálogos e importação</h2><p id="token-state">Verificando configuração do TMDB…</p><form id="settings-form"><label for="tmdb-token">TMDB · API Read Access Token</label><input id="tmdb-token" type="password" autocomplete="off" placeholder="Cole o token de leitura do TMDB"><div class="actions"><button type="button" id="remove-token" class="secondary">Remover token salvo</button><button type="submit" class="primary">Salvar token</button></div><p class="form-message" role="alert"></p></form><p>O token é guardado no banco do servidor e não é incluído no backup exportado. A variável TMDB_TOKEN, se definida no servidor, tem prioridade.</p><p>A busca de animes usa o AniList e não precisa de token. O cadastro manual funciona sem internet.</p><a class="text-link" href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer">Obter token no TMDB</a></section><section class="settings-panel"><h2>Backup e restauração</h2><p>Exporte obras, sessões, resenhas e capas em um único arquivo JSON. A restauração substitui a biblioteca atual e salva uma cópia do banco anterior no servidor.</p><div class="actions"><button id="export-data" class="primary">Exportar backup</button><button id="restore-data" class="secondary">Restaurar backup</button><input id="restore-file" class="hidden" type="file" accept="application/json,.json"></div></section><section class="settings-panel"><h2>Sobre os dados dos catálogos</h2><p>This product uses the TMDB API but is not endorsed or certified by TMDB.</p><p>Metadados de filmes e séries: <a class="text-link" href="https://www.themoviedb.org/" target="_blank" rel="noopener noreferrer">The Movie Database</a>. Animes: <a class="text-link" href="https://anilist.co/" target="_blank" rel="noopener noreferrer">AniList</a>. As capas importadas são armazenadas localmente.</p><p>Filmik 0.1.0 · Uso pessoal · Banco SQLite</p></section>`;
+  $('#page').innerHTML=heading('Configurações','Sua biblioteca, sob seu controle.')+`<section class="settings-panel"><h2>Catálogos e importação</h2><p id="token-state">Verificando configuração do TMDB…</p><form id="settings-form"><label for="tmdb-token">TMDB · API Read Access Token</label><input id="tmdb-token" type="password" autocomplete="off" placeholder="Cole o token de leitura do TMDB"><div class="actions"><button type="button" id="remove-token" class="secondary">Remover token salvo</button><button type="submit" class="primary">Salvar token</button></div><p class="form-message" role="alert"></p></form><p>O token é guardado no banco do servidor e não é incluído no backup exportado. A variável TMDB_TOKEN, se definida no servidor, tem prioridade.</p><p>A busca de animes usa o AniList e não precisa de token. O cadastro manual funciona sem internet.</p><a class="text-link" href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer">Obter token no TMDB</a></section><section class="settings-panel"><h2>Backup e restauração</h2><p>Exporte obras, sessões, resenhas e capas em um único arquivo JSON. A restauração substitui a biblioteca atual e salva uma cópia do banco anterior no servidor.</p><div class="actions"><button id="export-data" class="primary">Exportar backup</button><button id="restore-data" class="secondary">Restaurar backup</button><input id="restore-file" class="hidden" type="file" accept="application/json,.json"></div></section><section class="settings-panel"><h2>Sobre os dados dos catálogos</h2><p>This product uses the TMDB API but is not endorsed or certified by TMDB.</p><p>Metadados de filmes e séries: <a class="text-link" href="https://www.themoviedb.org/" target="_blank" rel="noopener noreferrer">The Movie Database</a>. Animes: <a class="text-link" href="https://anilist.co/" target="_blank" rel="noopener noreferrer">AniList</a>. As capas importadas são armazenadas localmente.</p><p>Filmik 0.2.0 · Uso pessoal · Banco SQLite</p></section>`;
   const tokenState=async()=>{try{const s=await api('settings');if($('#token-state'))$('#token-state').textContent=s.tmdb_configured?'TMDB configurado. Você já pode buscar filmes e séries.':'Sem token TMDB. Configure para buscar filmes e séries.';}catch(e){toast(e.message);}};await tokenState();
   if(!$('#settings-form'))return;
   $('#settings-form').onsubmit=e=>{e.preventDefault();submit(e.target,async()=>{if(!$('#tmdb-token').value.trim())throw new Error('Cole o token antes de salvar.');await api('settings','POST',{tmdb_token:$('#tmdb-token').value.trim()});$('#tmdb-token').value='';await tokenState();toast('Token salvo no servidor.');});};
@@ -131,7 +226,7 @@ async function renderSettings() {
   $('#restore-file').onchange=async e=>{const file=e.target.files[0];if(!file)return;try{if(file.size>50*1024*1024)throw new Error('O backup deve ter no máximo 50 MB.');const backup=JSON.parse(await file.text());if(!confirm('Substituir toda a biblioteca pelo conteúdo deste backup? Uma cópia do banco atual será mantida no servidor.'))return;$('#restore-data').disabled=true;await api('restore','POST',backup);await refresh();toast('Biblioteca restaurada.');}catch(error){toast(error.message);}finally{if($('#restore-data'))$('#restore-data').disabled=false;}};
 }
 function render() {
-  const allowed=['biblioteca','diario','estatisticas','listas','configuracoes'];page=location.hash.slice(1)||'biblioteca';if(!allowed.includes(page))page='biblioteca';
+  const allowed=['biblioteca','diario','estatisticas','listas','configuracoes'];page=(location.hash.slice(1).split('/')[0])||'biblioteca';if(!allowed.includes(page))page='biblioteca';
   $$('[data-nav]').forEach(a=>a.classList.toggle('active',a.dataset.nav===page));
   $('#breadcrumb').textContent={biblioteca:'Minha coleção',diario:'Histórico de visualização',estatisticas:'Minha retrospectiva',listas:'Minhas coleções',configuracoes:'Preferências'}[page];
   ({biblioteca:renderLibrary,diario:renderDiary,estatisticas:renderStats,listas:renderLists,configuracoes:renderSettings})[page]();

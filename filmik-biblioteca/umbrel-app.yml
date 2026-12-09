@@ -4,7 +4,7 @@ name: Filmik
 tagline: Seu diário de filmes, séries e animes
 icon: https://raw.githubusercontent.com/Hnnrik/filmik/main/filmik-biblioteca/icon.svg
 category: media
-version: "0.1.0"
+version: "0.2.0"
 port: 3080
 description: >-
   Biblioteca pessoal com capas, notas, resenhas, listas, diário e estatísticas.
@@ -18,7 +18,9 @@ repo: https://github.com/Hnnrik/filmik
 support: https://github.com/Hnnrik/filmik/issues
 gallery: []
 releaseNotes: >-
-  Primeira versão: biblioteca, diário, progresso por episódio, listas e backup.
+  Categorias prontas e personalizadas com sugestões e tags. Criação de listas vazias,
+  tela própria de cada lista e seleção de obras pela lista. Filtro por categoria e
+  status Já assistido. Preserva obras, sessões e listas da versão anterior.
 dependencies: []
 path: ""
 defaultUsername: ""

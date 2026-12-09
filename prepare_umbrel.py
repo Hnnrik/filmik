@@ -10,6 +10,8 @@ def prepare(repo, image, output):
         raise ValueError('Use a URL HTTPS de um repositório GitHub, sem .git no final.')
     if not re.fullmatch(r'[a-z0-9][a-z0-9./_-]+:[A-Za-z0-9_.-]+(?:@sha256:[a-f0-9]{64})?', image):
         raise ValueError('Informe a imagem com versão, por exemplo ghcr.io/usuario/filmik:0.1.0.')
+    image_tag = image.split('@')[0].rsplit(':', 1)[1]
+    version = image_tag if re.fullmatch(r'\d+\.\d+\.\d+', image_tag) else '0.2.0'
     output.mkdir(parents=True, exist_ok=True)
     app=output/'filmik-biblioteca'
     app.mkdir(exist_ok=True)
@@ -37,7 +39,7 @@ name: Filmik
 tagline: Seu diário de filmes, séries e animes
 icon: {repo.replace('github.com', 'raw.githubusercontent.com')}/main/filmik-biblioteca/icon.svg
 category: media
-version: "0.1.0"
+version: "{version}"
 port: 3080
 description: >-
   Biblioteca pessoal com capas, notas, resenhas, listas, diário e estatísticas.
@@ -51,7 +53,8 @@ repo: {repo}
 support: {repo}/issues
 gallery: []
 releaseNotes: >-
-  Primeira versão: biblioteca, diário, progresso por episódio, listas e backup.
+  Categorias prontas e personalizadas com tags e sugestões. Criação de listas vazias,
+  tela própria de cada lista, seleção de obras e filtro por categoria. Status Já assistido.
 dependencies: []
 path: ""
 defaultUsername: ""

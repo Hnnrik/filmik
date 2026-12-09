@@ -12,6 +12,7 @@ import sqlite3
 import urllib.error
 import urllib.parse
 import urllib.request
+import unicodedata
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -55,7 +56,74 @@ def init_db():
           episode_end INTEGER DEFAULT 1, rating REAL, comment TEXT DEFAULT '',
           rewatch INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS tag_catalog (
+          kind TEXT NOT NULL CHECK(kind IN ('category', 'list')),
+          name TEXT NOT NULL, name_key TEXT NOT NULL,
+          PRIMARY KEY(kind, name_key));
         ''')
+        seed_categories(db)
+        # Register legacy comma-separated values, preserving existing works and sessions.
+        for row in db.execute('SELECT id, genres, lists FROM works').fetchall():
+            genres = register_tags(db, 'category', row['genres'])
+            lists = register_tags(db, 'list', row['lists'])
+            db.execute('UPDATE works SET genres=?, lists=? WHERE id=?', (genres, lists, row['id']))
+
+
+def tag_key(name):
+    return ''.join(c for c in unicodedata.normalize('NFKD', name.casefold()) if not unicodedata.combining(c))
+
+
+CATEGORY_ALIASES = {
+    'action': 'Ação', 'adventure': 'Aventura', 'animation': 'Animação', 'comedy': 'Comédia',
+    'drama': 'Drama', 'fantasy': 'Fantasia', 'horror': 'Terror', 'mystery': 'Mistério',
+    'sci-fi': 'Ficção científica', 'science fiction': 'Ficção científica', 'sci-fi & fantasy': 'Ficção científica',
+    'romance': 'Romance', 'sports': 'Esporte', 'supernatural': 'Sobrenatural', 'thriller': 'Suspense',
+    'psychological': 'Psicológico', 'music': 'Música', 'family': 'Família', 'western': 'Faroeste',
+    'history': 'História', 'war': 'Guerra', 'documentary': 'Documentário', 'martial arts': 'Artes marciais',
+}
+
+
+def clean_tag(name):
+    if not isinstance(name, str):
+        raise ValueError('Nome de categoria ou lista inválido.')
+    name = ' '.join(name.split())
+    if not name or len(name) > 80 or ',' in name or any(ord(c) < 32 for c in name):
+        raise ValueError('Use um nome de 1 a 80 caracteres, sem vírgulas.')
+    return name
+
+
+def register_tag(db, kind, name):
+    if kind not in ('category', 'list'):
+        raise ValueError('Tipo de tag inválido.')
+    name = clean_tag(name)
+    if kind == 'category':
+        name = CATEGORY_ALIASES.get(tag_key(name), name)
+    key = tag_key(name)
+    db.execute('INSERT OR IGNORE INTO tag_catalog (kind,name,name_key) VALUES (?,?,?)', (kind, name, key))
+    return db.execute('SELECT name FROM tag_catalog WHERE kind=? AND name_key=?', (kind, key)).fetchone()['name']
+
+
+def register_tags(db, kind, text):
+    names = []
+    for value in text.split(','):
+        if value.strip():
+            name = register_tag(db, kind, value)
+            if name not in names:
+                names.append(name)
+    result = ', '.join(names)
+    if len(result) > 1000:
+        raise ValueError('Seleção de tags muito longa.')
+    return result
+
+
+def seed_categories(db):
+    for name in (ROOT / 'categories.txt').read_text(encoding='utf-8-sig').splitlines():
+        if name.strip():
+            register_tag(db, 'category', name)
+
+
+def catalog_names(db, kind):
+    return sorted((r['name'] for r in db.execute('SELECT name FROM tag_catalog WHERE kind=?', (kind,))), key=tag_key)
 
 
 def number(value, label, low, high, nullable=False, integer=False):
@@ -119,7 +187,7 @@ def state(db):
             progress.setdefault(s['work_id'], set()).update((s['season'], e) for e in range(s['episode_start'], s['episode_end'] + 1))
     for w in works:
         w['progress'] = len(progress.get(w['id'], set()))
-    return dict(works=works, sessions=sessions)
+    return dict(works=works, sessions=sessions, categories=catalog_names(db, 'category'), lists=catalog_names(db, 'list'))
 
 
 def fetch_json(url, payload=None, headers=None):
@@ -310,6 +378,34 @@ class Handler(SimpleHTTPRequestHandler):
                 raise ValueError('Dados inválidos.')
             path = urllib.parse.urlsplit(self.path).path
             with connect() as db:
+                if path == '/api/tags' and self.command == 'POST':
+                    kind = raw.get('type')
+                    name = register_tag(db, kind, raw.get('name'))
+                    db.commit()
+                    return self.reply({'name': name, 'type': kind})
+                if path == '/api/lists/members' and self.command == 'PUT':
+                    name = clean_tag(raw.get('name'))
+                    record = db.execute("SELECT name FROM tag_catalog WHERE kind='list' AND name_key=?", (tag_key(name),)).fetchone()
+                    if not record:
+                        raise ValueError('Lista não encontrada.')
+                    name = record['name']
+                    ids = raw.get('work_ids')
+                    if not isinstance(ids, list) or any(type(i) is not int for i in ids):
+                        raise ValueError('Seleção de obras inválida.')
+                    ids = set(ids)
+                    works = db.execute('SELECT id, lists FROM works').fetchall()
+                    if not ids.issubset({w['id'] for w in works}):
+                        raise ValueError('Uma das obras não foi encontrada. Atualize a página.')
+                    for work in works:
+                        names = [n.strip() for n in work['lists'].split(',') if n.strip() and tag_key(n.strip()) != tag_key(name)]
+                        if work['id'] in ids:
+                            names.append(name)
+                        value = ', '.join(names)
+                        if len(value) > 1000:
+                            raise ValueError('Uma das obras já tem listas demais.')
+                        db.execute('UPDATE works SET lists=? WHERE id=?', (value, work['id']))
+                    db.commit()
+                    return self.reply({'ok': True})
                 if path == '/api/settings' and self.command == 'POST':
                     token = str(raw.get('tmdb_token', '')).strip()
                     if len(token) > 2000 or '\n' in token or '\r' in token:
@@ -326,6 +422,12 @@ class Handler(SimpleHTTPRequestHandler):
                 if path == '/api/restore' and self.command == 'POST':
                     if raw.get('version') != 1 or not isinstance(raw.get('works'), list) or not isinstance(raw.get('sessions'), list):
                         raise ValueError('Backup Filmik inválido.')
+                    catalogs = {kind: raw.get(field, []) for kind, field in (('category', 'categories'), ('list', 'lists'))}
+                    for names in catalogs.values():
+                        if not isinstance(names, list) or len(names) > 10000:
+                            raise ValueError('Catálogo de tags inválido.')
+                        for name in names:
+                            clean_tag(name)
                     works = [(number(w.get('id'), 'ID', 1, 2**31, integer=True), clean_work(w)) for w in raw['works']]
                     sessions = [clean_session(s) for s in raw['sessions']]
                     covers = raw.get('covers', {})
@@ -340,7 +442,14 @@ class Handler(SimpleHTTPRequestHandler):
                         db.backup(backup)
                     db.execute('DELETE FROM sessions')
                     db.execute('DELETE FROM works')
+                    db.execute('DELETE FROM tag_catalog')
+                    seed_categories(db)
+                    for kind, names in catalogs.items():
+                        for name in names:
+                            register_tag(db, kind, name)
                     for work_id, w in works:
+                        w['genres'] = register_tags(db, 'category', w['genres'])
+                        w['lists'] = register_tags(db, 'list', w['lists'])
                         db.execute(f"INSERT INTO works (id,{','.join(FIELDS)}) VALUES ({','.join('?' for _ in range(len(FIELDS)+1))})", [work_id, *w.values()])
                     for s in sessions:
                         db.execute(f"INSERT INTO sessions ({','.join(s)}) VALUES ({','.join('?' for _ in s)})", list(s.values()))
@@ -357,6 +466,9 @@ class Handler(SimpleHTTPRequestHandler):
                 if self.command not in ('POST', 'PUT') or (self.command == 'PUT' and not record_id) or (self.command == 'POST' and record_id):
                     return self.reply({'error': 'Método inválido.'}, 405)
                 values = clean_work(raw) if table == 'works' else clean_session(raw)
+                if table == 'works':
+                    values['genres'] = register_tags(db, 'category', values['genres'])
+                    values['lists'] = register_tags(db, 'list', values['lists'])
                 if table == 'sessions':
                     work = db.execute('SELECT kind FROM works WHERE id=?', (values['work_id'],)).fetchone()
                     if not work:

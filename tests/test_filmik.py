@@ -73,7 +73,9 @@ class FilmikTests(unittest.TestCase):
         work_id = self.work()
         self.session(work_id)
         self.request('/api/works/'+str(work_id), 'DELETE', {})
-        self.assertEqual(self.request('/api/state')[1], {'works':[], 'sessions':[]})
+        state = self.request('/api/state')[1]
+        self.assertEqual(state['works'], [])
+        self.assertEqual(state['sessions'], [])
 
     def test_validation_and_duplicate_import(self):
         self.work(source='anilist', source_id='9253')
@@ -131,6 +133,81 @@ class FilmikTests(unittest.TestCase):
         self.assertEqual(len(self.request('/api/state')[1]['works']),1)
         self.request('/api/settings','POST',{'tmdb_token':'secret'})
         self.assertEqual(self.request('/api/settings')[1],{'tmdb_configured':True})
+
+    def test_seeded_categories_custom_tags_and_empty_lists_persist(self):
+        state=self.request('/api/state')[1]
+        for name in ('Ação','Aventura','Mistério','Ficção científica','Drama','Terror'):
+            self.assertIn(name,state['categories'])
+        self.assertGreaterEqual(len(state['categories']),40)
+        status,result=self.request('/api/tags','POST',{'type':'category','name':'  acao  '})
+        self.assertEqual((status,result['name']),(200,'Ação'))
+        self.request('/api/tags','POST',{'type':'category','name':'Cinema brasileiro'})
+        self.request('/api/tags','POST',{'type':'list','name':'Fim de semana'})
+        self.request('/api/tags','POST',{'type':'list','name':'FIM DE SEMANA'})
+        server.init_db()
+        state=self.request('/api/state')[1]
+        self.assertIn('Cinema brasileiro',state['categories'])
+        self.assertEqual(state['lists'],['Fim de semana'])
+        self.assertEqual(state['works'],[])
+
+    def test_tag_validation(self):
+        for tag in ('', 'Nome, com vírgula', 'a'*81, 123):
+            self.assertEqual(self.request('/api/tags','POST',{'type':'list','name':tag})[0],400)
+        self.assertEqual(self.request('/api/tags','POST',{'type':'unknown','name':'Teste'})[0],400)
+
+    def test_manage_list_memberships_preserves_other_lists_and_work_data(self):
+        first=self.work(lists='Favoritos, Rever', genres='Ação', review='Resenha original',rating=8.5)
+        second=self.work(title='Outro filme',kind='filme',lists='Rever')
+        self.session(first)
+        self.assertEqual(self.request('/api/lists/members','PUT',{'name':'favoritos','work_ids':[second]})[0],200)
+        state=self.request('/api/state')[1]
+        works={w['id']:w for w in state['works']}
+        self.assertEqual(works[first]['lists'],'Rever')
+        self.assertEqual(works[second]['lists'],'Rever, Favoritos')
+        self.assertEqual((works[first]['review'],works[first]['rating'],works[first]['progress']),('Resenha original',8.5,3))
+        self.assertEqual(self.request('/api/lists/members','PUT',{'name':'Favoritos','work_ids':[]})[0],200)
+        self.assertIn('Favoritos',self.request('/api/state')[1]['lists'])
+
+    def test_invalid_list_selection_rolls_back(self):
+        work_id=self.work(lists='Favoritos')
+        self.assertEqual(self.request('/api/lists/members','PUT',{'name':'Favoritos','work_ids':[999]})[0],400)
+        self.assertEqual(self.request('/api/state')[1]['works'][0]['lists'],'Favoritos')
+        self.assertEqual(self.request('/api/lists/members','PUT',{'name':'Inexistente','work_ids':[work_id]})[0],400)
+
+    def test_upgrade_from_legacy_keeps_sessions_lists_and_watched_status(self):
+        work_id=self.work(status='concluido',review='Preservada')
+        self.session(work_id)
+        with server.connect() as db:
+            db.execute('DROP TABLE tag_catalog')
+            db.execute('UPDATE works SET genres=?, lists=? WHERE id=?',('Action, Mistério','Meus favoritos',work_id))
+        server.init_db()
+        state=self.request('/api/state')[1]
+        work=state['works'][0]
+        self.assertEqual((work['id'],work['status'],work['review'],work['progress']),(work_id,'concluido','Preservada',3))
+        self.assertEqual(work['genres'],'Ação, Mistério')
+        self.assertIn('Meus favoritos',state['lists'])
+        self.assertEqual(len(state['sessions']),1)
+
+    def test_new_backup_restores_empty_lists_and_custom_categories(self):
+        self.request('/api/tags','POST',{'type':'list','name':'Minha lista vazia'})
+        self.request('/api/tags','POST',{'type':'category','name':'Cult nacional'})
+        backup=self.request('/api/export')[1]
+        self.request('/api/tags','POST',{'type':'list','name':'Descartar ao restaurar'})
+        self.assertEqual(self.request('/api/restore','POST',backup)[0],200)
+        state=self.request('/api/state')[1]
+        self.assertIn('Minha lista vazia',state['lists'])
+        self.assertNotIn('Descartar ao restaurar',state['lists'])
+        self.assertIn('Cult nacional',state['categories'])
+
+    def test_legacy_backup_without_catalogs_is_supported(self):
+        self.work(lists='Lista antiga',genres='Mystery, Sci-Fi',status='concluido')
+        backup=self.request('/api/export')[1]
+        del backup['lists']
+        del backup['categories']
+        self.assertEqual(self.request('/api/restore','POST',backup)[0],200)
+        state=self.request('/api/state')[1]
+        self.assertIn('Lista antiga',state['lists'])
+        self.assertEqual(state['works'][0]['genres'],'Mistério, Ficção científica')
 
 
 if __name__ == '__main__':

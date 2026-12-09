@@ -1,0 +1,7 @@
+{
+  "name": "filmik-ui-tests",
+  "private": true,
+  "version": "0.2.0",
+  "scripts": { "test": "node --test tests/ui.test.cjs" },
+  "devDependencies": { "jsdom": "31.0.1" }
+}
