@@ -160,7 +160,7 @@ def clean_work(raw):
     return w
 
 
-def clean_session(raw):
+def clean_session(raw, rating_scale=5):
     try:
         date = dt.date.fromisoformat(raw.get('date', ''))
     except (ValueError, TypeError):
@@ -172,15 +172,22 @@ def clean_session(raw):
     comment = raw.get('comment', '')
     if not isinstance(comment, str) or len(comment) > 50000:
         raise ValueError('Comentário inválido.')
+    if rating_scale not in (5, 10):
+        raise ValueError('Escala de avaliação inválida.')
+    rating = number(raw.get('rating'), 'Nota', 0, rating_scale, True)
     return dict(work_id=number(raw.get('work_id'), 'Obra', 1, 2**31, integer=True), date=str(date),
                 season=number(raw.get('season', 1), 'Temporada', 1, 10000, integer=True),
-                episode_start=start, episode_end=end, rating=number(raw.get('rating'), 'Nota', 0, 10, True),
+                episode_start=start, episode_end=end, rating=rating * 10 / rating_scale if rating is not None else None,
                 comment=comment.strip(), rewatch=int(bool(raw.get('rewatch', False))))
 
 
 def state(db):
     works = [dict(r) for r in db.execute('SELECT * FROM works ORDER BY created_at DESC, id DESC')]
     sessions = [dict(r) for r in db.execute('SELECT * FROM sessions ORDER BY date DESC, id DESC')]
+    # Keep the legacy database scale; API and UI use 0–5, including old sessions.
+    for session in sessions:
+        if session['rating'] is not None:
+            session['rating'] /= 2
     progress = {}
     for s in sessions:
         if not s['rewatch']:
@@ -245,6 +252,7 @@ def catalog_details(db, kind, source_id):
     m = fetch_json(f'https://api.themoviedb.org/3/{media}/{source_id}?language=pt-BR', headers={'Authorization': 'Bearer ' + token})
     durations = m.get('episode_run_time') or []
     return {'genres': ', '.join(g['name'] for g in m.get('genres', [])),
+            'remote_cover': 'https://image.tmdb.org/t/p/w500' + m['poster_path'] if m.get('poster_path') else '',
             'runtime': m.get('runtime') or (durations[0] if durations else 0),
             'total_episodes': m.get('number_of_episodes') or 0}
 
@@ -265,19 +273,34 @@ def save_cover(data):
     return '/covers/' + name
 
 
-def remote_cover(url):
+def validate_cover_url(url):
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme != 'https' or parsed.hostname not in ('image.tmdb.org', 's4.anilist.co') or parsed.port not in (None, 443) or parsed.username:
         raise ValueError('Endereço de capa não permitido.')
-    # Redirects are refused to keep all network destinations on the allowlist.
-    class NoRedirect(urllib.request.HTTPRedirectHandler):
+    return url
+
+
+def remote_cover(url):
+    validate_cover_url(url)
+    class SafeRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
-            return None
+            validate_cover_url(newurl)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        with urllib.request.build_opener(NoRedirect).open(url, timeout=20) as response:
+        request = urllib.request.Request(url, headers={'User-Agent': 'Filmik/0.3.0', 'Accept': 'image/jpeg,image/png,image/webp'})
+        with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):
         raise ValueError('Não foi possível baixar a capa. Você pode cadastrar sem ela e enviar uma imagem depois.')
+
+
+def source_cover(db, work):
+    if work['source'] == 'tmdb':
+        return catalog_details(db, work['kind'], work['source_id'])['remote_cover']
+    if work['source'] == 'anilist' and re.fullmatch(r'\d{1,12}', work['source_id']):
+        result = fetch_json('https://graphql.anilist.co', {'query': 'query($id:Int){Media(id:$id,type:ANIME){coverImage{large}}}', 'variables': {'id': int(work['source_id'])}})
+        return ((result.get('data') or {}).get('Media') or {}).get('coverImage', {}).get('large', '')
+    raise ValueError('Esta obra não tem referência de catálogo. Envie uma imagem na ficha.')
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -336,6 +359,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if path == '/api/export':
                     data = state(db)
                     data['version'] = 1
+                    data['rating_scale'] = 5
                     data['covers'] = {w['cover']: base64.b64encode((DATA / w['cover'].lstrip('/')).read_bytes()).decode() for w in data['works'] if w['cover'] and (DATA / w['cover'].lstrip('/')).is_file()}
                     return self.reply(data)
             if path.startswith('/api/'):
@@ -378,6 +402,18 @@ class Handler(SimpleHTTPRequestHandler):
                 raise ValueError('Dados inválidos.')
             path = urllib.parse.urlsplit(self.path).path
             with connect() as db:
+                cover_match = re.fullmatch(r'/api/works/(\d+)/cover', path)
+                if cover_match and self.command == 'POST':
+                    work = db.execute('SELECT * FROM works WHERE id=?', (cover_match[1],)).fetchone()
+                    if not work:
+                        return self.reply({'error': 'Obra não encontrada.'}, 404)
+                    url = source_cover(db, work)
+                    if not url:
+                        raise ValueError('O catálogo não tem uma capa para esta obra. Você pode enviar uma imagem na ficha.')
+                    cover = remote_cover(url)
+                    db.execute('UPDATE works SET cover=? WHERE id=?', (cover, work['id']))
+                    db.commit()
+                    return self.reply({'cover': cover})
                 if path == '/api/tags' and self.command == 'POST':
                     kind = raw.get('type')
                     name = register_tag(db, kind, raw.get('name'))
@@ -429,7 +465,7 @@ class Handler(SimpleHTTPRequestHandler):
                         for name in names:
                             clean_tag(name)
                     works = [(number(w.get('id'), 'ID', 1, 2**31, integer=True), clean_work(w)) for w in raw['works']]
-                    sessions = [clean_session(s) for s in raw['sessions']]
+                    sessions = [clean_session(s, raw.get('rating_scale', 10)) for s in raw['sessions']]
                     covers = raw.get('covers', {})
                     if not isinstance(covers, dict):
                         raise ValueError('Capas inválidas.')
@@ -465,8 +501,17 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.reply({'ok': bool(changed)}, 200 if changed else 404)
                 if self.command not in ('POST', 'PUT') or (self.command == 'PUT' and not record_id) or (self.command == 'POST' and record_id):
                     return self.reply({'error': 'Método inválido.'}, 405)
+                if table == 'works' and record_id:
+                    previous = db.execute('SELECT * FROM works WHERE id=?', (record_id,)).fetchone()
+                    if previous:
+                        raw = {**dict(previous), **raw}
                 values = clean_work(raw) if table == 'works' else clean_session(raw)
                 if table == 'works':
+                    if raw.get('fetch_cover') and not values['cover']:
+                        url = raw.get('remote_cover') or source_cover(db, values)
+                        if not url:
+                            raise ValueError('O catálogo não possui capa. Marque Salvar sem capa ou envie uma imagem.')
+                        values['cover'] = remote_cover(url)
                     values['genres'] = register_tags(db, 'category', values['genres'])
                     values['lists'] = register_tags(db, 'list', values['lists'])
                 if table == 'sessions':

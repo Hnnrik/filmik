@@ -3,6 +3,7 @@ import json
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch, MagicMock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -208,6 +209,65 @@ class FilmikTests(unittest.TestCase):
         state=self.request('/api/state')[1]
         self.assertIn('Lista antiga',state['lists'])
         self.assertEqual(state['works'][0]['genres'],'Mistério, Ficção científica')
+
+    def test_session_stars_zero_five_and_unrated_are_distinct(self):
+        work_id=self.work()
+        for rating in (0, 5, None, 2.5):
+            self.assertEqual(self.session(work_id,rating=rating)[0],200)
+        ratings=[s['rating'] for s in self.request('/api/state')[1]['sessions']]
+        self.assertEqual(ratings,[2.5,None,5,0])
+        self.assertEqual(self.session(work_id,rating=5.1)[0],400)
+        self.assertEqual(self.session(work_id,rating=-1)[0],400)
+
+    def test_old_session_rating_and_new_backup_keep_same_proportion(self):
+        work_id=self.work()
+        self.session(work_id,rating=4)
+        with server.connect() as db:
+            self.assertEqual(db.execute('SELECT rating FROM sessions').fetchone()[0],8)
+        backup=self.request('/api/export')[1]
+        self.assertEqual(backup['rating_scale'],5)
+        self.assertEqual(backup['sessions'][0]['rating'],4)
+        self.assertEqual(self.request('/api/restore','POST',backup)[0],200)
+        self.assertEqual(self.request('/api/state')[1]['sessions'][0]['rating'],4)
+        del backup['rating_scale']
+        backup['sessions'][0]['rating']=9
+        self.assertEqual(self.request('/api/restore','POST',backup)[0],200)
+        self.assertEqual(self.request('/api/state')[1]['sessions'][0]['rating'],4.5)
+
+    def test_edit_metadata_preserves_previous_review_rating_and_lists(self):
+        work_id=self.work(review='Resenha antiga',rating=8,lists='Favoritos')
+        self.assertEqual(self.request('/api/works/'+str(work_id),'PUT',{'title':'Novo título','kind':'anime'})[0],200)
+        saved=self.request('/api/state')[1]['works'][0]
+        self.assertEqual((saved['review'],saved['rating'],saved['lists']),('Resenha antiga',8,'Favoritos'))
+
+    def test_import_saves_cover_and_retry_repairs_existing_work(self):
+        png=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aM1sAAAAASUVORK5CYII=')
+        cover=server.save_cover(png)
+        url='https://image.tmdb.org/t/p/w500/example.jpg'
+        with patch.object(server,'remote_cover',return_value=cover) as download:
+            work_id=self.work(source='tmdb',source_id='157336',fetch_cover=True,remote_cover=url)
+            download.assert_called_once_with(url)
+        self.assertEqual(self.request('/api/state')[1]['works'][0]['cover'],cover)
+        with patch.object(server,'catalog_details',return_value={'remote_cover':url}), patch.object(server,'remote_cover',return_value=cover):
+            self.assertEqual(self.request(f'/api/works/{work_id}/cover','POST',{})[0],200)
+        with patch.object(server,'remote_cover',side_effect=ValueError('Falha no download')):
+            self.assertEqual(self.request('/api/works','POST',{'title':'Não salvar silenciosamente sem capa','kind':'filme','source':'tmdb','source_id':'123','fetch_cover':True,'remote_cover':url})[0],400)
+        self.assertEqual(len(self.request('/api/state')[1]['works']),1)
+
+    def test_cover_download_headers_and_redirects_stay_on_allowed_hosts(self):
+        png=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aM1sAAAAASUVORK5CYII=')
+        opener=MagicMock()
+        opener.open.return_value.__enter__.return_value.read.return_value=png
+        with patch.object(server.urllib.request,'build_opener',return_value=opener) as build:
+            cover=server.remote_cover('https://image.tmdb.org/t/p/w500/example.jpg')
+            self.assertTrue((server.DATA/cover.lstrip('/')).exists())
+            request=opener.open.call_args.args[0]
+            self.assertIn('image/jpeg',request.get_header('Accept'))
+            redirect=build.call_args.args[0]
+            with self.assertRaises(ValueError):
+                redirect.redirect_request(request,None,302,'Redirect',{},'http://127.0.0.1/private')
+            redirected=redirect.redirect_request(request,None,302,'Redirect',{},'https://image.tmdb.org/t/p/original/example.jpg')
+            self.assertEqual(redirected.host,'image.tmdb.org')
 
 
 if __name__ == '__main__':

@@ -11,7 +11,7 @@ def prepare(repo, image, output):
     if not re.fullmatch(r'[a-z0-9][a-z0-9./_-]+:[A-Za-z0-9_.-]+(?:@sha256:[a-f0-9]{64})?', image):
         raise ValueError('Informe a imagem com versão, por exemplo ghcr.io/usuario/filmik:0.1.0.')
     image_tag = image.split('@')[0].rsplit(':', 1)[1]
-    version = image_tag if re.fullmatch(r'\d+\.\d+\.\d+', image_tag) else '0.2.0'
+    version = image_tag if re.fullmatch(r'\d+\.\d+\.\d+', image_tag) else '0.3.0'
     output.mkdir(parents=True, exist_ok=True)
     app=output/'filmik-biblioteca'
     app.mkdir(exist_ok=True)
@@ -53,8 +53,8 @@ repo: {repo}
 support: {repo}/issues
 gallery: []
 releaseNotes: >-
-  Categorias prontas e personalizadas com tags e sugestões. Criação de listas vazias,
-  tela própria de cada lista, seleção de obras e filtro por categoria. Status Já assistido.
+  Melhorias nas capas, prévia e recuperação pela ficha. Cadastro simplificado,
+  avaliações por estrelas de 0 a 5 e resenhas nas sessões. Listas em Minhas listas.
 dependencies: []
 path: ""
 defaultUsername: ""

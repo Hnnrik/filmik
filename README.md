@@ -4,13 +4,13 @@ Aplicação pessoal de filmes, séries e animes para rodar no seu servidor, com 
 
 Para a instalação na conta **Hnnrik**, siga [INSTALAR-NO-UMBREL.md](INSTALAR-NO-UMBREL.md). A raiz deste projeto já contém a loja e o workflow manual de publicação, configurados para `Hnnrik/filmik`. Os endereços só estarão disponíveis depois de publicar o repositório e a imagem. As instruções genéricas abaixo também permitem adaptar para outras contas.
 
-**Versão 0.2.0:** para atualizar uma instalação existente, siga [ATUALIZAR-0.2.0.md](ATUALIZAR-0.2.0.md). Esta versão inclui categorias prontas, seleção por tags, filtro por categoria e listas com tela própria.
+**Versão 0.3.0:** para atualizar uma instalação existente, siga [ATUALIZAR-0.3.0.md](ATUALIZAR-0.3.0.md). Esta versão simplifica o cadastro, inclui avaliações por estrelas nas sessões e melhora a importação e recuperação de capas.
 
 ## O que está implementado
 
 - Biblioteca com capas locais, busca, filtros por tipo e status, ordenação por ano, título e nota.
-- Fichas com nota de 0 a 10, sinopse, resenha, gêneros e listas personalizadas.
-- Categorias iniciais em `categories.txt`, com criação de opções personalizadas. Categorias e listas usam tags com busca e sugestões, sem diferenciar acentos ou maiúsculas.
+- Fichas com sinopse, categorias, progresso e capa. Nota por estrelas (0 a 5) e resenha são registradas nas sessões.
+- Categorias iniciais em `categories.txt`, com criação de opções personalizadas. Categorias usam tags com busca e sugestões, sem diferenciar acentos ou maiúsculas.
 - Criação de listas vazias em Minhas listas, tela própria por lista e seleção das obras sem mudar os filtros da biblioteca geral.
 - Diário com data, comentário, nota da sessão, episódios, temporada e reassistidas; edição e exclusão de sessões.
 - Progresso calculado a partir de episódios únicos por temporada. Reassistidas entram nas estatísticas, mas não aumentam o progresso.
@@ -18,7 +18,7 @@ Para a instalação na conta **Hnnrik**, siga [INSTALAR-NO-UMBREL.md](INSTALAR-N
 - Busca no TMDB e AniList; download das capas para o servidor ou envio manual de JPG, PNG e WebP (até 5 MB).
 - Exportação e restauração de backup JSON com as capas (até 50 MB na restauração). O token TMDB fica fora da exportação.
 
-O status de uma obra é escolhido manualmente; registrar uma sessão atualiza o progresso, sem decidir por você se a obra terminou. O total de episódios de uma série deve ser o total da obra, somando as temporadas. Informe a duração para que ela entre no cálculo de tempo. A nota da sessão é independente da nota geral.
+O status de uma obra é escolhido manualmente; registrar uma sessão atualiza o progresso, sem decidir por você se a obra terminou. O total de episódios de uma série deve ser o total da obra, somando as temporadas. Informe a duração para que ela entre no cálculo de tempo. A nota exibida nos cartões é a média das sessões avaliadas, em escala de 0 a 5.
 
 O status antes exibido como Concluído agora aparece como Já assistido, mantendo os registros antigos. Listas e categorias novas são gravadas no SQLite; o TXT fornece somente as sugestões iniciais. O backup preserva inclusive listas vazias. Os nomes de tags podem ter até 80 caracteres e não aceitam vírgulas.
 
@@ -67,15 +67,15 @@ A integração segue o [modelo oficial de loja comunitária](https://github.com/
 2. Publique uma imagem Docker com suporte ARM64 no seu registry. Em um computador com Docker Buildx, autentique-se no registry e execute, substituindo `SEU_USUARIO` pelo usuário real em minúsculas:
 
 ```sh
-docker buildx build --platform linux/arm64,linux/amd64 -t ghcr.io/SEU_USUARIO/filmik:0.2.0 --push .
+docker buildx build --platform linux/arm64,linux/amd64 -t ghcr.io/SEU_USUARIO/filmik:0.3.0 --push .
 ```
 
-Alternativamente, no próprio Raspberry, `docker build -t ghcr.io/SEU_USUARIO/filmik:0.2.0 .` e `docker push ghcr.io/SEU_USUARIO/filmik:0.2.0` publicam uma imagem ARM64. A imagem deve ficar pública para o Umbrel baixá-la sem credenciais adicionais. Tokens do registry ficam no login Docker, nunca no código ou nos arquivos da loja.
+Alternativamente, no próprio Raspberry, `docker build -t ghcr.io/SEU_USUARIO/filmik:0.3.0 .` e `docker push ghcr.io/SEU_USUARIO/filmik:0.3.0` publicam uma imagem ARM64. A imagem deve ficar pública para o Umbrel baixá-la sem credenciais adicionais. Tokens do registry ficam no login Docker, nunca no código ou nos arquivos da loja.
 
 3. Gere a loja, substituindo os exemplos pelos endereços reais:
 
 ```sh
-python prepare_umbrel.py --repo https://github.com/SEU_USUARIO/filmik-apps --image ghcr.io/SEU_USUARIO/filmik:0.2.0
+python prepare_umbrel.py --repo https://github.com/SEU_USUARIO/filmik-apps --image ghcr.io/SEU_USUARIO/filmik:0.3.0
 ```
 
 4. Publique **o conteúdo** de `umbrel-store/` na raiz da branch `main` do repositório da loja. Sua estrutura será:

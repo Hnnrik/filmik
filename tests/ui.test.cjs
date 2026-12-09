@@ -31,7 +31,10 @@ async function setup(hash='biblioteca'){
       result={ok:true};
     }else if(url==='/api/works'){
       const id=Math.max(...state.works.map(w=>w.id))+1;state.works.push({...body,id,progress:0});result={id};
-    }else throw new Error('Requête inattendue: '+url);
+    }else if(url==='/api/sessions'){const id=state.sessions.length+1;state.sessions.push({...body,id,work_id:Number(body.work_id),rating:body.rating===''?null:Number(body.rating)});result={id};}
+    else if(url==='/api/search?q=Interestelar&kind=filme')result=[{title:'Interestelar',kind:'filme',source:'tmdb',source_id:'157336',remote_cover:'https://image.tmdb.org/t/p/w500/example.jpg'}];
+    else if(url.startsWith('/api/catalog?'))result={genres:'Ficção científica',remote_cover:'https://image.tmdb.org/t/p/w500/example.jpg'};
+    else throw new Error('Requête inattendue: '+url);
     return {ok:true,json:async()=>result};
   };
   win.eval(fs.readFileSync(path.join(root,'static/app.js'),'utf8'));
@@ -52,12 +55,11 @@ test('categorias sugerem por texto sem acento e ficam como tags removíveis',asy
   x.$('[aria-label="Remover Ação"]').click();assert.equal(x.$('input[name=genres]').value,'');
 });
 
-test('criar categoria com + persiste e listas também têm seleção por tags',async t=>{
+test('criar categoria com + persiste e cadastro não pede listas, nota ou resenha',async t=>{
   const x=await setup();t.after(()=>x.dom.window.close());x.$('#add-work').click();x.$('#manual-work').click();
   x.input('#tags-genres','Cinema brasileiro');assert.match(x.$('.create-tag').textContent,/Criar Cinema brasileiro/);x.$('.create-tag').click();
   await until(()=>x.$('input[name=genres]').value==='Cinema brasileiro');assert.ok(x.state.categories.includes('Cinema brasileiro'));
-  x.input('#tags-lists','favo');x.$('#tags-lists-options [data-choice]').click();await until(()=>x.$('input[name=lists]').value==='Favoritos');
-  assert.equal(x.$('#tags-lists-options .create-tag'),null);
+  assert.equal(x.$('input[name=lists]'),null);assert.equal(x.$('input[name=rating]'),null);assert.equal(x.$('textarea[name=review]'),null);
 });
 
 test('tags permitem escolher com teclado sem enviar a ficha',async t=>{
@@ -70,7 +72,7 @@ test('lista criada na página de listas pode começar vazia e abre sua própria 
   const x=await setup('listas');t.after(()=>x.dom.window.close());x.$('#create-list').click();x.input('#f-name','Para sábado');x.submit('#create-list-form');
   await until(()=>x.$('#list-add'));
   assert.equal(x.$('#page h1').textContent,'Para sábado');assert.equal(x.win.location.hash,'#listas/Para%20s%C3%A1bado');assert.ok(x.state.lists.includes('Para sábado'));
-  x.$('#add-work').click();x.$('#manual-work').click();assert.equal(x.$('input[name=lists]').value,'Para sábado');
+  x.$('#add-work').click();x.$('#manual-work').click();x.input('#f-title','Obra da lista');x.submit('#work-form');await until(()=>x.requests.some(r=>r.url==='/api/works'));assert.equal(x.requests.find(r=>r.url==='/api/works').body.lists,'Para sábado');
 });
 
 test('abrir uma lista não substitui ou filtra a biblioteca geral',async t=>{
@@ -95,9 +97,30 @@ test('filtro de categoria combina com status e Já assistido mantém o valor ant
   x.$('#filter-status').value='concluido';x.$('#filter-status').dispatchEvent(new x.win.Event('change'));assert.equal(x.win.document.querySelectorAll('#collection [data-work]').length,1);
 });
 
-test('salvar obra envia categorias e listas selecionadas, bloqueando texto ainda não escolhido',async t=>{
+test('salvar obra envia categorias selecionadas, bloqueando texto ainda não escolhido',async t=>{
   const x=await setup();t.after(()=>x.dom.window.close());x.$('#add-work').click();x.$('#manual-work').click();x.input('#f-title','Minha obra');x.input('#tags-genres','Mistério');x.submit('#work-form');await tick();
   assert.ok(!x.requests.some(r=>r.url==='/api/works'));
   x.$('#tags-genres-options [data-choice]').click();await until(()=>x.$('input[name=genres]').value==='Mistério');x.submit('#work-form');await until(()=>x.requests.some(r=>r.url==='/api/works'));
   assert.equal(x.requests.find(r=>r.url==='/api/works').body.genres,'Mistério');
+});
+
+test('sessão usa cinco estrelas, permite zero e mantém resenha somente na sessão',async t=>{
+  const x=await setup();t.after(()=>x.dom.window.close());x.$('[data-work="1"]').click();x.$('#log-work').click();
+  assert.equal(x.win.document.querySelectorAll('[data-star]').length,6);
+  x.$('[data-star="5"]').click();assert.equal(x.$('input[name=rating]').value,'5');assert.equal(x.win.document.querySelectorAll('[data-star].filled').length,6);
+  x.$('[data-star="0"]').click();assert.equal(x.$('input[name=rating]').value,'0');
+  x.input('#f-comment','Minha resenha desta sessão');x.submit('#session-form');await until(()=>x.requests.some(r=>r.url==='/api/sessions'));
+  const request=x.requests.find(r=>r.url==='/api/sessions');assert.equal(request.body.rating,'0');assert.equal(request.body.comment,'Minha resenha desta sessão');
+});
+
+test('estrelas têm teclado e opção sem avaliação distinta de zero',async t=>{
+  const x=await setup();t.after(()=>x.dom.window.close());x.$('[data-work="1"]').click();x.$('#log-work').click();
+  x.$('[data-star="3"]').dispatchEvent(new x.win.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));assert.equal(x.$('input[name=rating]').value,'4');
+  x.$('[data-clear-rating]').click();assert.equal(x.$('input[name=rating]').value,'');
+});
+
+test('importação mostra prévia e solicita salvar a capa no servidor junto da obra',async t=>{
+  const x=await setup();t.after(()=>x.dom.window.close());x.$('#add-work').click();x.input('#search-form input[name=q]','Interestelar');x.submit('#search-form');await until(()=>x.$('[data-result]'));x.$('[data-result]').click();await until(()=>x.$('.cover-preview'));
+  assert.match(x.$('.cover-preview').src,/image.tmdb.org/);assert.equal(x.$('input[name=lists]'),null);x.submit('#work-form');await until(()=>x.requests.some(r=>r.url==='/api/works'));
+  const request=x.requests.find(r=>r.url==='/api/works');assert.equal(request.body.fetch_cover,true);assert.match(request.body.remote_cover,/example.jpg/);assert.equal(request.body.rating,undefined);assert.equal(request.body.review,undefined);
 });
