@@ -1,10 +1,10 @@
 # Filmik
 
-Aplicação pessoal de filmes, séries e animes para rodar no seu servidor, com interface em português. Compatível com Raspberry Pi 5 (ARM64). Python e SQLite, sem dependências Python externas.
+Aplicação pessoal de filmes, séries, animes, livros, jogos, músicas e álbuns para rodar no seu servidor, com interface em português. Compatível com Raspberry Pi 5 (ARM64). Python e SQLite, sem dependências Python externas.
 
 Para a instalação na conta **Hnnrik**, siga [INSTALAR-NO-UMBREL.md](INSTALAR-NO-UMBREL.md). A raiz deste projeto já contém a loja e o workflow manual de publicação, configurados para `Hnnrik/filmik`. Os endereços só estarão disponíveis depois de publicar o repositório e a imagem. As instruções genéricas abaixo também permitem adaptar para outras contas.
 
-**Versão 0.4.0:** para atualizar uma instalação existente, siga [ATUALIZAR-0.4.0.md](ATUALIZAR-0.4.0.md). Esta versão inclui remoção de obras das listas, exclusão de listas e histórico de status por sessão.
+**Versão 0.5.0:** para atualizar uma instalação existente, siga [ATUALIZAR-0.5.0.md](ATUALIZAR-0.5.0.md). Esta versão inclui livros, jogos, músicas e álbuns. Configure as fontes seguindo [CONFIGURAR-APIS.md](CONFIGURAR-APIS.md).
 
 ## O que está implementado
 
@@ -16,9 +16,11 @@ Para a instalação na conta **Hnnrik**, siga [INSTALAR-NO-UMBREL.md](INSTALAR-N
 - Progresso calculado a partir de episódios únicos por temporada. Reassistidas entram nas estatísticas, mas não aumentam o progresso.
 - Estatísticas anuais de sessões, filmes, episódios e tempo registrado, com atividade mensal.
 - Busca no TMDB e AniList; download das capas para o servidor ou envio manual de JPG, PNG e WebP (até 5 MB).
+- Busca de livros na Open Library, jogos na IGDB e música no MusicBrainz com Cover Art Archive. Livros e música não precisam de chave; IGDB exige Client ID e Client Secret gratuitos da Twitch para uso não comercial.
+- Campos e sessões por tipo: autor/ISBN/páginas, plataforma/tempo jogado, artista/álbum/duração/faixas. O diário mantém as estrelas de 0 a 5 e a resenha de cada sessão.
 - Exportação e restauração de backup JSON com as capas (até 50 MB na restauração). O token TMDB fica fora da exportação.
 
-Novas obras começam em Quero assistir. O status é escolhido na sessão: cada sessão preserva o seu status e a ficha mostra o da última sessão salva ou editada, independentemente da data de visualização. Excluir uma sessão recalcula o status a partir dos registros restantes. O total de episódios de uma série deve ser o total da obra, somando as temporadas. Informe a duração para que ela entre no cálculo de tempo. A nota exibida nos cartões é a média das sessões avaliadas, em escala de 0 a 5.
+Novas obras começam em Quero assistir, Quero ler, Quero jogar ou Quero ouvir, conforme o tipo. O status é escolhido na sessão: cada sessão preserva o seu status e a ficha mostra o da última sessão salva ou editada, independentemente da data de visualização. Excluir uma sessão recalcula o status a partir dos registros restantes. O total de episódios de uma série deve ser o total da obra, somando as temporadas. Informe a duração para que ela entre no cálculo de tempo. A nota exibida nos cartões é a média das sessões avaliadas, em escala de 0 a 5.
 
 O status antes exibido como Concluído agora aparece como Já assistido, mantendo os registros antigos. Listas e categorias novas são gravadas no SQLite; o TXT fornece somente as sugestões iniciais. O backup preserva inclusive listas vazias. Os nomes de tags podem ter até 80 caracteres e não aceitam vírgulas.
 
@@ -67,15 +69,15 @@ A integração segue o [modelo oficial de loja comunitária](https://github.com/
 2. Publique uma imagem Docker com suporte ARM64 no seu registry. Em um computador com Docker Buildx, autentique-se no registry e execute, substituindo `SEU_USUARIO` pelo usuário real em minúsculas:
 
 ```sh
-docker buildx build --platform linux/arm64,linux/amd64 -t ghcr.io/SEU_USUARIO/filmik:0.4.0 --push .
+docker buildx build --platform linux/arm64,linux/amd64 -t ghcr.io/SEU_USUARIO/filmik:0.5.0 --push .
 ```
 
-Alternativamente, no próprio Raspberry, `docker build -t ghcr.io/SEU_USUARIO/filmik:0.4.0 .` e `docker push ghcr.io/SEU_USUARIO/filmik:0.4.0` publicam uma imagem ARM64. A imagem deve ficar pública para o Umbrel baixá-la sem credenciais adicionais. Tokens do registry ficam no login Docker, nunca no código ou nos arquivos da loja.
+Alternativamente, no próprio Raspberry, `docker build -t ghcr.io/SEU_USUARIO/filmik:0.5.0 .` e `docker push ghcr.io/SEU_USUARIO/filmik:0.5.0` publicam uma imagem ARM64. A imagem deve ficar pública para o Umbrel baixá-la sem credenciais adicionais. Tokens do registry ficam no login Docker, nunca no código ou nos arquivos da loja.
 
 3. Gere a loja, substituindo os exemplos pelos endereços reais:
 
 ```sh
-python prepare_umbrel.py --repo https://github.com/SEU_USUARIO/filmik-apps --image ghcr.io/SEU_USUARIO/filmik:0.4.0
+python prepare_umbrel.py --repo https://github.com/SEU_USUARIO/filmik-apps --image ghcr.io/SEU_USUARIO/filmik:0.5.0
 ```
 
 4. Publique **o conteúdo** de `umbrel-store/` na raiz da branch `main` do repositório da loja. Sua estrutura será:

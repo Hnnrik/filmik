@@ -133,7 +133,7 @@ class FilmikTests(unittest.TestCase):
         server.init_db()
         self.assertEqual(len(self.request('/api/state')[1]['works']),1)
         self.request('/api/settings','POST',{'tmdb_token':'secret'})
-        self.assertEqual(self.request('/api/settings')[1],{'tmdb_configured':True})
+        self.assertTrue(self.request('/api/settings')[1]['tmdb_configured'])
 
     def test_seeded_categories_custom_tags_and_empty_lists_persist(self):
         state=self.request('/api/state')[1]
@@ -345,6 +345,77 @@ class FilmikTests(unittest.TestCase):
         self.request('/api/sessions/'+str(session_id),'PUT',{'work_id':second,'date':'2026-12-09','status':'concluido'})
         statuses={w['id']:w['status'] for w in self.request('/api/state')[1]['works']}
         self.assertEqual(statuses,{first:'quero-assistir',second:'concluido'})
+
+    def test_books_games_music_and_albums_share_lists_sessions_and_backups(self):
+        book=self.work(title='Livro',kind='livro',creator='Autora',isbn='9781234567890',total_pages=120,lists='Favoritos',year=1605)
+        game=self.work(title='Jogo',kind='jogo',creator='Estúdio',platform='PC',lists='Favoritos')
+        music=self.work(title='Música',kind='musica',creator='Artista',album_title='Disco',duration_seconds=240)
+        album=self.work(title='Álbum',kind='album',total_tracks=4,tracklist='1.1 · Faixa um',duration_seconds=1200)
+        self.session(book,unit_start=1,unit_end=10,rating=5,status='assistindo')
+        self.session(book,unit_start=5,unit_end=15,rating=0)
+        self.session(book,unit_start=16,unit_end=20,rewatch=True)
+        self.session(game,duration_minutes=90,rating=4,status='concluido')
+        self.session(music,rating=3)
+        self.session(album,unit_start=1,unit_end=4,duration_minutes=20,status='concluido')
+        works={w['id']:w for w in self.request('/api/state')[1]['works']}
+        self.assertEqual(works[book]['progress'],15)
+        self.assertEqual(works[album]['progress'],4)
+        self.assertEqual(works[game]['minutes_logged'],90)
+        self.assertEqual(works[music]['progress'],0)
+        backup=self.request('/api/export')[1]
+        self.assertEqual(self.request('/api/restore','POST',backup)[0],200)
+        works={w['id']:w for w in self.request('/api/state')[1]['works']}
+        self.assertEqual(works[book]['isbn'],'9781234567890')
+        self.assertEqual(works[album]['tracklist'],'1.1 · Faixa um')
+        self.assertEqual(works[game]['platform'],'PC')
+        self.assertEqual(works[music]['duration_seconds'],240)
+
+    def test_page_and_track_limits_and_type_change_protect_history(self):
+        book=self.work(kind='livro',total_pages=20)
+        self.assertEqual(self.session(book,unit_start=1,unit_end=21)[0],400)
+        self.assertEqual(self.session(book,unit_start=4,unit_end=2)[0],400)
+        self.assertEqual(self.session(book,unit_start=1)[0],400)
+        self.assertEqual(self.session(book,unit_start=1,unit_end=5)[0],200)
+        self.assertEqual(self.request(f'/api/works/{book}','PUT',{'title':'Outro','kind':'jogo'})[0],400)
+        self.assertEqual(self.request('/api/state')[1]['works'][0]['kind'],'livro')
+
+    def test_game_credentials_never_leave_server_and_settings_do_not_overwrite_each_other(self):
+        self.request('/api/settings','POST',{'igdb_client_id':'id-teste','igdb_client_secret':'segredo-igdb'})
+        self.request('/api/settings','POST',{'tmdb_token':'segredo-tmdb'})
+        response=self.request('/api/settings')[1]
+        self.assertEqual(response,{'tmdb_configured':True,'igdb_configured':True})
+        self.assertNotIn('segredo',json.dumps(self.request('/api/export')[1]))
+        self.request('/api/settings','POST',{'igdb_client_id':'','igdb_client_secret':''})
+        self.assertTrue(self.request('/api/settings')[1]['tmdb_configured'])
+
+    def test_new_search_sources_dispatch_and_cover_hosts_are_restricted(self):
+        for kind in ('livro','jogo','musica','album'):
+            with patch.object(server.catalogs,'search',return_value=[{'title':'Teste','kind':kind}]) as search:
+                status,result=self.request('/api/search?q=teste&kind='+kind)
+                self.assertEqual(status,200)
+                self.assertEqual(result[0]['kind'],kind)
+                self.assertEqual(search.call_args.args[2],kind)
+        for url in ('https://images.igdb.com/igdb/image/upload/t_cover_big/test.jpg','https://covers.openlibrary.org/b/id/1-L.jpg','https://coverartarchive.org/release/example/front-500','https://ia800000.us.archive.org/example.jpg'):
+            self.assertEqual(server.validate_cover_url(url),url)
+        with self.assertRaises(ValueError):
+            server.validate_cover_url('https://archive.org.attacker.example/private')
+
+    def test_new_media_columns_upgrade_preserves_existing_film_and_session(self):
+        work_id=self.work(kind='filme',title='Filme antigo',review='Resenha anterior',lists='Favoritos')
+        self.session(work_id,rating=4,status='concluido',comment='Sessão antiga')
+        with server.connect() as db:
+            for name in server.EXTRA_COLUMNS:
+                db.execute(f'ALTER TABLE works DROP COLUMN {name}')
+            for name in ('unit_start','unit_end','duration_minutes'):
+                db.execute(f'ALTER TABLE sessions DROP COLUMN {name}')
+        server.init_db()
+        state=self.request('/api/state')[1]
+        self.assertEqual((state['works'][0]['id'],state['works'][0]['title'],state['works'][0]['lists']),(work_id,'Filme antigo','Favoritos'))
+        self.assertEqual(state['works'][0]['review'],'Resenha anterior')
+        self.assertEqual(state['works'][0]['total_pages'],0)
+        self.assertEqual(state['sessions'][0]['comment'],'Sessão antiga')
+        self.assertEqual(state['sessions'][0]['rating'],4)
+        self.assertEqual(state['works'][0]['status'],'concluido')
 
 
 if __name__ == '__main__':

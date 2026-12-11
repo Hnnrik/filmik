@@ -3,6 +3,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FILMIK_HOST=0.0.0.0 FILMIK_DATA
 WORKDIR /app
 RUN groupadd -g 1000 filmik && useradd -u 1000 -g filmik filmik && mkdir /data && chown filmik:filmik /data
 COPY --chown=filmik:filmik server.py ./
+COPY --chown=filmik:filmik catalogs.py ./
 COPY --chown=filmik:filmik categories.txt ./
 COPY --chown=filmik:filmik static ./static
 USER 1000:1000

@@ -13,15 +13,20 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import unicodedata
+import catalogs
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get('FILMIK_DATA', ROOT / 'data'))
 PASSWORD = os.environ.get('FILMIK_PASSWORD', '')
-KINDS = ('filme', 'serie', 'anime')
+KINDS = ('filme', 'serie', 'anime', 'livro', 'jogo', 'musica', 'album')
 STATUSES = ('quero-assistir', 'assistindo', 'pausado', 'concluido', 'abandonado')
 FIELDS = ('title', 'kind', 'year', 'genres', 'synopsis', 'cover', 'status', 'rating', 'review', 'total_episodes', 'runtime', 'lists', 'source', 'source_id')
+EXTRA_COLUMNS = {'creator': 'TEXT DEFAULT ""', 'publisher': 'TEXT DEFAULT ""', 'isbn': 'TEXT DEFAULT ""',
+                 'edition': 'TEXT DEFAULT ""', 'platform': 'TEXT DEFAULT ""', 'album_title': 'TEXT DEFAULT ""',
+                 'total_pages': 'INTEGER DEFAULT 0', 'total_tracks': 'INTEGER DEFAULT 0', 'duration_seconds': 'INTEGER DEFAULT 0', 'tracklist': 'TEXT DEFAULT ""'}
+FIELDS += tuple(EXTRA_COLUMNS)
 
 
 @contextmanager
@@ -62,6 +67,13 @@ def init_db():
           PRIMARY KEY(kind, name_key));
         ''')
         session_columns = {r['name'] for r in db.execute('PRAGMA table_info(sessions)')}
+        for name, definition in {'unit_start': 'INTEGER', 'unit_end': 'INTEGER', 'duration_minutes': 'REAL'}.items():
+            if name not in session_columns:
+                db.execute(f'ALTER TABLE sessions ADD COLUMN {name} {definition}')
+        work_columns = {r['name'] for r in db.execute('PRAGMA table_info(works)')}
+        for name, definition in EXTRA_COLUMNS.items():
+            if name not in work_columns:
+                db.execute(f'ALTER TABLE works ADD COLUMN {name} {definition}')
         if 'status' not in session_columns:
             db.execute('ALTER TABLE sessions ADD COLUMN status TEXT')
         if 'status_order' not in session_columns:
@@ -148,21 +160,23 @@ def number(value, label, low, high, nullable=False, integer=False):
 
 def clean_work(raw):
     w = {k: raw.get(k, '') for k in FIELDS}
-    for key in ('title', 'genres', 'synopsis', 'cover', 'review', 'lists', 'source', 'source_id'):
+    for key in ('title', 'genres', 'synopsis', 'cover', 'review', 'lists', 'source', 'source_id', 'creator', 'publisher', 'isbn', 'edition', 'platform', 'album_title', 'tracklist'):
         if not isinstance(w[key], str):
             raise ValueError('Campo de texto inválido: ' + key)
         w[key] = w[key].strip()
-        if len(w[key]) > (50000 if key in ('review', 'synopsis') else 1000):
+        if len(w[key]) > (50000 if key in ('review', 'synopsis', 'tracklist') else 1000):
             raise ValueError('Texto muito longo: ' + key)
     if not w['title'] or w['kind'] not in KINDS:
         raise ValueError('Informe o título e um tipo válido.')
     w['status'] = raw.get('status', 'quero-assistir')
     if w['status'] not in STATUSES:
         raise ValueError('Status inválido.')
-    w['year'] = number(raw.get('year'), 'Ano', 1800, 2200, True, True)
+    w['year'] = number(raw.get('year'), 'Ano', 1, 2200, True, True)
     w['rating'] = number(raw.get('rating'), 'Nota', 0, 10, True)
     w['total_episodes'] = number(raw.get('total_episodes') or 0, 'Episódios', 0, 100000, integer=True)
     w['runtime'] = number(raw.get('runtime') or 0, 'Duração', 0, 10000, integer=True)
+    for key in ('total_pages', 'total_tracks', 'duration_seconds'):
+        w[key] = number(raw.get(key) or 0, key, 0, 1000000, integer=True)
     if w['cover'] and not re.fullmatch(r'/covers/[a-f0-9]{64}\.(jpg|png|webp)', w['cover']):
         raise ValueError('Capa inválida. Use o envio de imagem ou a importação.')
     return w
@@ -186,11 +200,17 @@ def clean_session(raw, rating_scale=5):
     status = raw.get('status')
     if status is not None and status not in STATUSES:
         raise ValueError('Status da sessão inválido.')
+    unit_start = number(raw.get('unit_start'), 'Início do intervalo', 1, 1000000, True, True)
+    unit_end = number(raw.get('unit_end'), 'Fim do intervalo', 1, 1000000, True, True)
+    if (unit_start is None) != (unit_end is None) or (unit_start is not None and not unit_start <= unit_end <= unit_start + 9999):
+        raise ValueError('Informe os dois extremos do intervalo, em ordem crescente (máximo 10 mil unidades).')
     return dict(work_id=number(raw.get('work_id'), 'Obra', 1, 2**31, integer=True), date=str(date),
                 season=number(raw.get('season', 1), 'Temporada', 1, 10000, integer=True),
                 episode_start=start, episode_end=end, rating=rating * 10 / rating_scale if rating is not None else None,
                 comment=comment.strip(), rewatch=int(bool(raw.get('rewatch', False))), status=status,
-                status_order=number(raw.get('status_order', 0), 'Ordem do status', 0, 2**53, integer=True))
+                status_order=number(raw.get('status_order', 0), 'Ordem do status', 0, 2**53, integer=True),
+                unit_start=unit_start, unit_end=unit_end,
+                duration_minutes=number(raw.get('duration_minutes'), 'Tempo da sessão em minutos', 0, 100000, True))
 
 
 def sync_status(db, work_id):
@@ -209,11 +229,17 @@ def state(db):
         if session['rating'] is not None:
             session['rating'] /= 2
     progress = {}
+    units = {}
+    minutes = {}
     for s in sessions:
+        minutes[s['work_id']] = minutes.get(s['work_id'], 0) + (s['duration_minutes'] or 0)
         if not s['rewatch']:
             progress.setdefault(s['work_id'], set()).update((s['season'], e) for e in range(s['episode_start'], s['episode_end'] + 1))
+            if s['unit_start'] is not None:
+                units.setdefault(s['work_id'], set()).update(range(s['unit_start'], s['unit_end'] + 1))
     for w in works:
-        w['progress'] = len(progress.get(w['id'], set()))
+        w['progress'] = len(units.get(w['id'], set())) if w['kind'] in ('livro', 'album') else len(progress.get(w['id'], set())) if w['kind'] in ('serie', 'anime') else 0
+        w['minutes_logged'] = minutes.get(w['id'], 0)
     return dict(works=works, sessions=sessions, categories=catalog_names(db, 'category'), lists=catalog_names(db, 'list'))
 
 
@@ -236,6 +262,8 @@ def fetch_json(url, payload=None, headers=None):
 def search(db, query, kind):
     if kind not in KINDS or not query.strip():
         raise ValueError('Informe um título e um tipo válido.')
+    if kind in ('livro', 'jogo', 'musica', 'album'):
+        return catalogs.search(db, query, kind)
     if kind == 'anime':
         result = fetch_json('https://graphql.anilist.co', {'query': '''query ($q:String) {
           Page(perPage:12) { media(search:$q,type:ANIME) {
@@ -263,6 +291,8 @@ def search(db, query, kind):
 
 
 def catalog_details(db, kind, source_id):
+    if kind in ('livro', 'jogo', 'musica', 'album'):
+        return catalogs.details(db, kind, source_id)
     if kind not in ('filme', 'serie') or not re.fullmatch(r'\d{1,12}', source_id):
         raise ValueError('Referência de catálogo inválida.')
     token = os.environ.get('TMDB_TOKEN', '') or (db.execute("SELECT value FROM settings WHERE key='tmdb_token'").fetchone() or [''])[0]
@@ -295,7 +325,8 @@ def save_cover(data):
 
 def validate_cover_url(url):
     parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme != 'https' or parsed.hostname not in ('image.tmdb.org', 's4.anilist.co') or parsed.port not in (None, 443) or parsed.username:
+    allowed = parsed.hostname in ('image.tmdb.org', 's4.anilist.co', 'covers.openlibrary.org', 'images.igdb.com', 'coverartarchive.org', 'archive.org') or (parsed.hostname or '').endswith('.archive.org')
+    if parsed.scheme != 'https' or not allowed or parsed.port not in (None, 443) or parsed.username:
         raise ValueError('Endereço de capa não permitido.')
     return url
 
@@ -304,6 +335,8 @@ def remote_cover(url):
     validate_cover_url(url)
     class SafeRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if newurl.startswith('http://'):
+                newurl = 'https://' + newurl[7:]
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
@@ -315,6 +348,9 @@ def remote_cover(url):
 
 
 def source_cover(db, work):
+    sources = {'livro': 'openlibrary', 'jogo': 'igdb', 'musica': 'musicbrainz', 'album': 'musicbrainz'}
+    if work['kind'] in sources and work['source'] == sources[work['kind']]:
+        return catalogs.details(db, work['kind'], work['source_id']).get('remote_cover', '')
     if work['source'] == 'tmdb':
         return catalog_details(db, work['kind'], work['source_id'])['remote_cover']
     if work['source'] == 'anilist' and re.fullmatch(r'\d{1,12}', work['source_id']):
@@ -330,7 +366,7 @@ class Handler(SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'same-origin')
-        self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https://image.tmdb.org https://s4.anilist.co; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'")
+        self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https://image.tmdb.org https://s4.anilist.co https://covers.openlibrary.org https://images.igdb.com https://coverartarchive.org https://archive.org https://*.archive.org; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'")
         self.send_header('Cache-Control', 'no-store')
         super().end_headers()
 
@@ -369,7 +405,7 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.reply(state(db))
                 if path == '/api/settings':
                     configured = bool(os.environ.get('TMDB_TOKEN') or db.execute("SELECT 1 FROM settings WHERE key='tmdb_token' AND value!=''").fetchone())
-                    return self.reply({'tmdb_configured': configured})
+                    return self.reply({'tmdb_configured': configured, 'igdb_configured': bool(catalogs.setting(db, 'igdb_client_id') and catalogs.setting(db, 'igdb_client_secret'))})
                 if path == '/api/search':
                     params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                     return self.reply(search(db, params.get('q', [''])[0], params.get('kind', ['filme'])[0]))
@@ -482,10 +518,13 @@ class Handler(SimpleHTTPRequestHandler):
                     db.commit()
                     return self.reply({'ok': True})
                 if path == '/api/settings' and self.command == 'POST':
-                    token = str(raw.get('tmdb_token', '')).strip()
-                    if len(token) > 2000 or '\n' in token or '\r' in token:
-                        raise ValueError('Token inválido.')
-                    db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', ('tmdb_token', token))
+                    for key in ('tmdb_token', 'igdb_client_id', 'igdb_client_secret'):
+                        if key not in raw:
+                            continue
+                        token = str(raw[key]).strip()
+                        if len(token) > 2000 or '\n' in token or '\r' in token:
+                            raise ValueError('Credencial inválida.')
+                        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', (key, token))
                     db.commit()
                     return self.reply({'ok': True})
                 if path == '/api/cover' and self.command == 'POST':
@@ -562,6 +601,8 @@ class Handler(SimpleHTTPRequestHandler):
                     raw['status'] = 'quero-assistir'
                 values = clean_work(raw) if table == 'works' else clean_session(raw)
                 if table == 'works':
+                    if record_id and previous and previous['kind'] != values['kind'] and db.execute('SELECT 1 FROM sessions WHERE work_id=? LIMIT 1', (record_id,)).fetchone():
+                        raise ValueError('Uma obra com sessões não pode mudar de tipo. Cadastre uma nova obra para preservar o histórico.')
                     if raw.get('fetch_cover') and not values['cover']:
                         url = raw.get('remote_cover') or source_cover(db, values)
                         if not url:
@@ -570,14 +611,20 @@ class Handler(SimpleHTTPRequestHandler):
                     values['genres'] = register_tags(db, 'category', values['genres'])
                     values['lists'] = register_tags(db, 'list', values['lists'])
                 if table == 'sessions':
-                    work = db.execute('SELECT kind, status FROM works WHERE id=?', (values['work_id'],)).fetchone()
+                    work = db.execute('SELECT * FROM works WHERE id=?', (values['work_id'],)).fetchone()
                     if not work:
                         raise ValueError('Obra não encontrada.')
                     if values['status'] is None:
                         values['status'] = old_session['status'] if old_session and old_session['status'] else work['status']
                     values['status_order'] = db.execute('SELECT COALESCE(MAX(status_order),0)+1 FROM sessions').fetchone()[0]
-                    if work['kind'] == 'filme':
+                    if work['kind'] not in ('serie', 'anime'):
                         values.update(season=1, episode_start=1, episode_end=1)
+                    if work['kind'] not in ('livro', 'album'):
+                        values.update(unit_start=None, unit_end=None)
+                    elif values['unit_end'] is not None:
+                        total = work['total_pages'] if work['kind'] == 'livro' else work['total_tracks']
+                        if total and values['unit_end'] > total:
+                            raise ValueError('O intervalo ultrapassa o total de páginas ou faixas da obra.')
                 if record_id:
                     changed = db.execute(f"UPDATE {table} SET {','.join(k+'=?' for k in values)} WHERE id=?", [*values.values(), record_id]).rowcount
                     if not changed:

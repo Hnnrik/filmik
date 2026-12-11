@@ -9,18 +9,21 @@ const work=(id,title,genres,lists,status='quero-assistir')=>({id,title,kind:'fil
 const normalize=value=>value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
 async function until(predicate){for(let i=0;i<100;i++){if(predicate())return;await tick();}assert.fail('A interação não chegou ao estado esperado.');}
-async function setup(hash='biblioteca'){
+async function setup(hash='biblioteca',extraWorks=[]){
   const dom=new JSDOM(fs.readFileSync(path.join(root,'static/index.html'),'utf8'),{url:'http://localhost/#'+hash,runScripts:'outside-only'});
   const win=dom.window;
   win.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
   win.HTMLDialogElement.prototype.close=function(){this.open=false;};
   win.confirm=()=>true;
   const state={works:[work(1,'Filme de ação','Ação, Aventura','Favoritos','concluido'),work(2,'História misteriosa','Mistério','','assistindo'),work(3,'Drama para rever','Drama','Rever')],sessions:[],categories:['Ação','Aventura','Drama','Ficção científica','Mistério'],lists:['Favoritos','Rever']};
+  state.works.push(...extraWorks);
+  const settings={};
   const requests=[];
   win.fetch=async(url,options={})=>{
     const body=options.body?JSON.parse(options.body):null;requests.push({url,body,method:options.method});
     let result;
-    if(url==='/api/state')result=structuredClone(state);
+    if(url==='/api/settings'){if(body)Object.assign(settings,body);result={tmdb_configured:!!settings.tmdb_token,igdb_configured:!!(settings.igdb_client_id&&settings.igdb_client_secret)};}
+    else if(url==='/api/state')result=structuredClone(state);
     else if(url==='/api/tags'){
       const catalog=body.type==='list'?state.lists:state.categories;
       let name=catalog.find(x=>normalize(x)===normalize(body.name));
@@ -153,4 +156,39 @@ test('cadastro não mostra status e sessão salva e exibe o status escolhido',as
 test('trocar a obra da sessão seleciona o status atual da nova obra',async t=>{
   const x=await setup();t.after(()=>x.dom.window.close());x.$('[data-work="1"]').click();x.$('#log-work').click();
   assert.equal(x.$('#session-status').value,'concluido');x.$('#session-work').value='2';x.$('#session-work').dispatchEvent(new x.win.Event('change'));assert.equal(x.$('#session-status').value,'assistindo');
+});
+
+test('livro pode ser cadastrado com autor, ISBN e páginas sem campos de episódios',async t=>{
+  const x=await setup();t.after(()=>x.dom.window.close());x.$('#add-work').click();x.$('#manual-work').click();
+  x.$('#f-kind').value='livro';x.$('#f-kind').dispatchEvent(new x.win.Event('change'));
+  assert.equal(x.$('#f-total_episodes').disabled,true);assert.equal(x.$('#f-total_pages').disabled,false);assert.equal(x.$('#f-year').min,'1');
+  x.input('#f-title','Livro');x.input('#f-creator','Autora');x.input('#f-total_pages','200');x.input('#f-isbn','9781234567890');x.submit('#work-form');await until(()=>x.requests.some(r=>r.url==='/api/works'));
+  const body=x.requests.find(r=>r.url==='/api/works').body;assert.equal(body.kind,'livro');assert.equal(body.creator,'Autora');assert.equal(body.total_pages,'200');assert.equal(body.total_episodes,undefined);
+});
+
+test('sessão de livro registra páginas e estrelas e mostra status de leitura',async t=>{
+  const book={...work(4,'Livro','Drama',''),kind:'livro',creator:'Autora',total_pages:200};
+  const x=await setup('biblioteca',[book]);t.after(()=>x.dom.window.close());x.$('[data-work="4"]').click();x.$('#log-work').click();
+  assert.equal(x.$('#episode-fields').hidden,true);assert.equal(x.$('#unit-fields').hidden,false);assert.match(x.$('#session-status').textContent,/Quero ler/);
+  x.input('#f-unit_start','1');x.input('#f-unit_end','20');x.$('[data-star="4"]').click();x.$('#session-status').value='assistindo';x.submit('#session-form');await until(()=>x.requests.some(r=>r.url==='/api/sessions'));
+  const body=x.requests.find(r=>r.url==='/api/sessions').body;assert.equal(body.unit_end,'20');assert.equal(body.rating,'4');assert.equal(body.episode_end,undefined);
+});
+
+test('jogo registra minutos e status Zerado sem páginas ou episódios',async t=>{
+  const game={...work(4,'Jogo','RPG',''),kind:'jogo',platform:'PC'};
+  const x=await setup('biblioteca',[game]);t.after(()=>x.dom.window.close());x.$('[data-work="4"]').click();x.$('#log-work').click();
+  assert.equal(x.$('#unit-fields').hidden,true);assert.match(x.$('#session-status').textContent,/Zerado/);x.input('#f-duration_minutes','90');x.submit('#session-form');await until(()=>x.requests.some(r=>r.url==='/api/sessions'));
+  assert.equal(x.requests.find(r=>r.url==='/api/sessions').body.duration_minutes,'90');
+});
+
+test('álbum completo preenche faixas e tempo; música e álbum têm filtros próprios',async t=>{
+  const album={...work(4,'Disco','Rock','Favoritos'),kind:'album',total_tracks:4,duration_seconds:1200,tracklist:'1.1 · Faixa um'};
+  const x=await setup('biblioteca',[album]);t.after(()=>x.dom.window.close());assert.ok(x.$('[data-kind="livro"]'));assert.ok(x.$('[data-kind="jogo"]'));assert.ok(x.$('[data-kind="musica"]'));x.$('[data-kind="album"]').click();assert.equal(x.win.document.querySelectorAll('#collection [data-work]').length,1);
+  x.$('[data-work="4"]').click();assert.match(x.$('.tracklist').textContent,/Faixa um/);x.$('#log-work').click();x.$('#full-album').click();assert.equal(x.$('#f-unit_start').value,'1');assert.equal(x.$('#f-unit_end').value,'4');assert.equal(x.$('#f-duration_minutes').value,'20');assert.match(x.$('#session-status').textContent,/Já ouvido/);
+});
+
+test('configuração IGDB fica na página de configurações e não preenche segredos de volta',async t=>{
+  const x=await setup('configuracoes');t.after(()=>x.dom.window.close());await until(()=>x.$('#igdb-form'));
+  x.input('#igdb-id','client');x.input('#igdb-secret','private');x.submit('#igdb-form');await until(()=>x.requests.some(r=>r.url==='/api/settings'&&r.body?.igdb_client_secret));await until(()=>x.$('#igdb-secret').value==='');
+  assert.equal(x.requests.find(r=>r.body?.igdb_client_secret).body.igdb_client_secret,'private');assert.match(x.$('#igdb-state').textContent,/salvas/);
 });

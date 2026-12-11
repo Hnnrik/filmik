@@ -11,7 +11,7 @@ def prepare(repo, image, output):
     if not re.fullmatch(r'[a-z0-9][a-z0-9./_-]+:[A-Za-z0-9_.-]+(?:@sha256:[a-f0-9]{64})?', image):
         raise ValueError('Informe a imagem com versão, por exemplo ghcr.io/usuario/filmik:0.1.0.')
     image_tag = image.split('@')[0].rsplit(':', 1)[1]
-    version = image_tag if re.fullmatch(r'\d+\.\d+\.\d+', image_tag) else '0.4.0'
+    version = image_tag if re.fullmatch(r'\d+\.\d+\.\d+', image_tag) else '0.5.0'
     output.mkdir(parents=True, exist_ok=True)
     app=output/'filmik-biblioteca'
     app.mkdir(exist_ok=True)
@@ -36,14 +36,15 @@ def prepare(repo, image, output):
     (app/'umbrel-app.yml').write_text(f'''manifestVersion: 1
 id: filmik-biblioteca
 name: Filmik
-tagline: Seu diário de filmes, séries e animes
+tagline: Seu diário de filmes, livros, jogos e música
 icon: {repo.replace('github.com', 'raw.githubusercontent.com')}/main/filmik-biblioteca/icon.svg
 category: media
 version: "{version}"
 port: 3080
 description: >-
-  Biblioteca pessoal com capas, notas, resenhas, listas, diário e estatísticas.
-  Cadastro manual e busca de filmes e séries no TMDB e animes no AniList.
+  Biblioteca de filmes, séries, animes, livros, jogos, músicas e álbuns.
+  Sessões, resenhas, estrelas e listas. Fontes: TMDB, AniList, Open Library,
+  IGDB, MusicBrainz e Cover Art Archive.
   Seus registros e capas ficam no seu servidor. Configure o token TMDB dentro do aplicativo.
 developer: Filmik
 website: {repo}
@@ -53,8 +54,8 @@ repo: {repo}
 support: {repo}/issues
 gallery: []
 releaseNotes: >-
-  Remoção de obras das listas e exclusão de listas. Novas obras em Quero assistir.
-  Status nas sessões, com histórico e atualização do status atual da ficha.
+  Livros, jogos, músicas e álbuns, progresso por páginas e faixas e tempo de sessão.
+  Configuração IGDB na interface. Listas, estrelas e histórico preservados.
 dependencies: []
 path: ""
 defaultUsername: ""

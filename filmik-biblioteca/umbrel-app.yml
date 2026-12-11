@@ -1,14 +1,15 @@
 manifestVersion: 1
 id: filmik-biblioteca
 name: Filmik
-tagline: Seu diário de filmes, séries e animes
+tagline: Seu diário de filmes, livros, jogos e música
 icon: https://raw.githubusercontent.com/Hnnrik/filmik/main/filmik-biblioteca/icon.svg
 category: media
-version: "0.4.0"
+version: "0.5.0"
 port: 3080
 description: >-
-  Biblioteca pessoal com capas, notas, resenhas, listas, diário e estatísticas.
-  Cadastro manual e busca de filmes e séries no TMDB e animes no AniList.
+  Biblioteca pessoal de filmes, séries, animes, livros, jogos, músicas e álbuns.
+  Capas, listas, sessões, resenhas, estrelas de 0 a 5 e estatísticas. Importação
+  por TMDB, AniList, Open Library, IGDB e MusicBrainz com Cover Art Archive.
   Seus registros e capas ficam no seu servidor. Configure o token TMDB dentro do aplicativo.
 developer: Filmik
 website: https://github.com/Hnnrik/filmik
@@ -18,10 +19,10 @@ repo: https://github.com/Hnnrik/filmik
 support: https://github.com/Hnnrik/filmik/issues
 gallery: []
 releaseNotes: >-
-  Botões para remover obras das listas e excluir listas preservando a biblioteca.
-  Novas obras entram em Quero assistir. Status escolhido nas sessões e preservado
-  no histórico; a ficha mostra o da última sessão salva. Atualização automática
-  da base antiga sem apagar filmes, capas, avaliações ou sessões.
+  Novos tipos: livros, jogos, músicas e álbuns. Sessões com páginas lidas,
+  tempo jogado ou de escuta e faixas ouvidas. Status por tipo, categorias novas,
+  busca gratuita em Open Library, IGDB e MusicBrainz. Credenciais IGDB configuráveis
+  na interface. Preserva listas, sessões, resenhas e notas de 0 a 5 estrelas.
 dependencies: []
 path: ""
 defaultUsername: ""
