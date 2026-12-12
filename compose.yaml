@@ -4,7 +4,7 @@ services:
     ports:
       - "3080:3080"
     environment:
-      FILMIK_PASSWORD: ${FILMIK_PASSWORD:?Defina FILMIK_PASSWORD no arquivo .env}
+      FILMIK_SECURE_COOKIE: ${FILMIK_SECURE_COOKIE:-0}
     volumes:
       - filmik-data:/data
     restart: unless-stopped

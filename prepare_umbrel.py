@@ -11,7 +11,7 @@ def prepare(repo, image, output):
     if not re.fullmatch(r'[a-z0-9][a-z0-9./_-]+:[A-Za-z0-9_.-]+(?:@sha256:[a-f0-9]{64})?', image):
         raise ValueError('Informe a imagem com versão, por exemplo ghcr.io/usuario/filmik:0.1.0.')
     image_tag = image.split('@')[0].rsplit(':', 1)[1]
-    version = image_tag if re.fullmatch(r'\d+\.\d+\.\d+', image_tag) else '0.6.0'
+    version = image_tag if re.fullmatch(r'\d+\.\d+\.\d+', image_tag) else '0.7.0'
     output.mkdir(parents=True, exist_ok=True)
     app=output/'filmik-biblioteca'
     app.mkdir(exist_ok=True)
@@ -54,8 +54,10 @@ repo: {repo}
 support: {repo}/issues
 gallery: []
 releaseNotes: >-
-  Lista padrão Recomendados por mim e atalhos de coração nos cartões de filmes
-  e nas fichas. Adição e remoção em um clique, preservando os demais dados.
+  Login com bibliotecas individuais e perfis de administrador e usuário padrão.
+  Configurações de API restritas aos administradores. Recomendações por coração
+  também nos livros, jogos, músicas e álbuns. O primeiro administrador mantém
+  o catálogo existente; use o código de configuração obtido no terminal.
 dependencies: []
 path: ""
 defaultUsername: ""

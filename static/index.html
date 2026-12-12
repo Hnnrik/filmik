@@ -4,9 +4,9 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#11151b"><meta name="description" content="Seu diário pessoal de filmes, séries, animes, livros, jogos, músicas e álbuns.">
   <title>Filmik · Seu universo em cena</title><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css">
-  <script src="/app.js" defer></script>
+  <script src="/auth.js" defer></script><script src="/app.js" defer></script>
 </head>
-<body>
+<body class="auth-screen">
   <aside class="sidebar">
     <a class="brand" href="#biblioteca"><img src="/icon.svg" alt=""><span>filmik<span class="brand-dot">.</span></span></a>
     <p class="eyebrow">SEU UNIVERSO EM CENA</p>
@@ -15,6 +15,7 @@
       <a href="#diario" data-nav="diario"><span>▤</span> Diário</a>
       <a href="#estatisticas" data-nav="estatisticas"><span>▥</span> Estatísticas</a>
       <a href="#listas" data-nav="listas"><span>☷</span> Minhas listas</a>
+      <a href="#usuarios" data-nav="usuarios" id="users-nav" hidden><span>♙</span> Usuários</a>
     </nav>
     <div class="side-bottom"><div class="local-badge"><span></span> Sua coleção. Seu servidor.</div><a href="#configuracoes" data-nav="configuracoes">⚙ Configurações</a></div>
   </aside>

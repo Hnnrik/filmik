@@ -10,7 +10,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
-USER_AGENT = 'Filmik/0.6.0 (https://github.com/Hnnrik/filmik)'
+USER_AGENT = 'Filmik/0.7.0 (https://github.com/Hnnrik/filmik)'
 _locks = {name: threading.Lock() for name in ('openlibrary', 'musicbrainz', 'igdb')}
 _last = {}
 _tokens = {}

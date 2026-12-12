@@ -1,4 +1,6 @@
-# APIs gratuitas do Filmik 0.6.0
+# APIs gratuitas do Filmik 0.7.0
+
+Somente administradores acessam as configurações das APIs. As credenciais são compartilhadas pelo servidor para permitir buscas a todas as contas; não são enviadas aos usuários padrão. Cada conta salva as obras na sua própria biblioteca.
 
 O aplicativo consulta os catálogos somente quando você pesquisa ou importa uma obra. Sua biblioteca, capas já salvas, listas, resenhas e sessões ficam no Raspberry. Não há download de livros, jogos ou áudio completo, nem sincronização de contas pessoais de escuta ou jogos.
 

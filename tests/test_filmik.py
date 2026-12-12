@@ -13,27 +13,38 @@ import server
 class FilmikTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
-        self.old_data, self.old_password = server.DATA, server.PASSWORD
+        self.old_data = server.DATA
         server.DATA = Path(self.directory.name)
-        server.PASSWORD = ''
+        self.auth_iterations=patch.object(server.accounts,'ITERATIONS',1000)
+        self.auth_iterations.start()
+        self.cookie=''
         server.init_db()
         self.http = server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
         self.thread = threading.Thread(target=self.http.serve_forever, daemon=True)
         self.thread.start()
         self.url = 'http://127.0.0.1:' + str(self.http.server_port)
+        code=(server.DATA/'setup-code.txt').read_text().strip()
+        self.assertEqual(self.request('/api/auth/setup','POST',{'code':code,'username':'admin','password':'senha-admin-teste'})[0],200)
 
     def tearDown(self):
         self.http.shutdown()
         self.http.server_close()
         self.thread.join()
-        server.DATA, server.PASSWORD = self.old_data, self.old_password
+        server.DATA = self.old_data
         self.directory.cleanup()
+        self.auth_iterations.stop()
 
-    def request(self, path, method='GET', body=None, headers=None):
+    def request(self, path, method='GET', body=None, headers=None, authenticated=True):
+        request_headers=dict(headers if headers is not None else {'X-Filmik':'1'})
+        if authenticated and self.cookie and 'Cookie' not in request_headers:
+            request_headers['Cookie']=self.cookie
         req = urllib.request.Request(self.url + path, data=json.dumps(body).encode() if body is not None else None,
-                                     method=method, headers=headers if headers is not None else {'X-Filmik':'1'})
+                                     method=method, headers=request_headers)
         try:
             with urllib.request.urlopen(req) as response:
+                self.last_headers=dict(response.headers)
+                if response.headers.get('Set-Cookie'):
+                    self.cookie=response.headers['Set-Cookie'].split(';')[0]
                 return response.status, json.load(response)
         except urllib.error.HTTPError as error:
             body = error.read()
@@ -94,11 +105,9 @@ class FilmikTests(unittest.TestCase):
 
     def test_csrf_and_authentication(self):
         self.assertEqual(self.request('/api/works','POST',{},headers={})[0],403)
-        server.PASSWORD='senha-de-teste'
-        self.assertEqual(self.request('/api/state')[0],401)
-        token=base64.b64encode(b'filmik:senha-de-teste').decode()
-        self.assertEqual(self.request('/api/state',headers={'Authorization':'Basic '+token})[0],200)
-        self.assertEqual(self.request('/healthz')[0],200)
+        self.assertEqual(self.request('/api/state',authenticated=False)[0],401)
+        self.assertEqual(self.request('/api/state')[0],200)
+        self.assertEqual(self.request('/healthz',authenticated=False)[0],200)
 
     def test_backup_roundtrip_with_cover_without_token(self):
         # A real tiny PNG, not a network fixture.

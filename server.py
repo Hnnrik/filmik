@@ -3,7 +3,6 @@ import base64
 from contextlib import contextmanager, closing
 import datetime as dt
 import hashlib
-import hmac
 import json
 import os
 import re
@@ -13,13 +12,16 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import unicodedata
+import threading
+from contextvars import ContextVar
+from http.cookies import SimpleCookie, CookieError
+import accounts
 import catalogs
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get('FILMIK_DATA', ROOT / 'data'))
-PASSWORD = os.environ.get('FILMIK_PASSWORD', '')
 KINDS = ('filme', 'serie', 'anime', 'livro', 'jogo', 'musica', 'album')
 STATUSES = ('quero-assistir', 'assistindo', 'pausado', 'concluido', 'abandonado')
 RECOMMENDATIONS = 'Recomendados por mim'
@@ -30,9 +32,28 @@ EXTRA_COLUMNS = {'creator': 'TEXT DEFAULT ""', 'publisher': 'TEXT DEFAULT ""', '
 FIELDS += tuple(EXTRA_COLUMNS)
 
 
+_library = ContextVar('filmik_library', default=None)
+_initialized_libraries = set()
+_library_lock = threading.Lock()
+
+
+def data_dir():
+    return _library.get() or DATA
+
+
+@contextmanager
+def configuration_db():
+    token = _library.set(DATA)
+    try:
+        with connect() as db:
+            yield db
+    finally:
+        _library.reset(token)
+
+
 @contextmanager
 def connect():
-    db = sqlite3.connect(DATA / 'filmik.sqlite3', timeout=20)
+    db = sqlite3.connect(data_dir() / 'filmik.sqlite3', timeout=20)
     db.row_factory = sqlite3.Row
     db.execute('PRAGMA foreign_keys=ON')
     try:
@@ -43,8 +64,9 @@ def connect():
 
 
 def init_db():
-    DATA.mkdir(parents=True, exist_ok=True)
-    (DATA / 'covers').mkdir(exist_ok=True)
+    accounts.init(DATA)
+    data_dir().mkdir(parents=True, exist_ok=True)
+    (data_dir() / 'covers').mkdir(exist_ok=True)
     with connect() as db:
         db.executescript('''
         PRAGMA journal_mode=WAL;
@@ -92,6 +114,8 @@ def init_db():
         if not db.execute("SELECT 1 FROM settings WHERE key='recommendations_seeded'").fetchone():
             register_tag(db, 'list', RECOMMENDATIONS)
             db.execute("INSERT INTO settings VALUES ('recommendations_seeded', '1')")
+
+    _initialized_libraries.add(str(data_dir()))
 
 
 def tag_key(name):
@@ -250,7 +274,7 @@ def state(db):
 
 def fetch_json(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Filmik/0.6.0', 'Content-Type': 'application/json', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Filmik/0.7.0', 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -324,7 +348,7 @@ def save_cover(data):
     else:
         raise ValueError('Use uma imagem JPG, PNG ou WebP.')
     name = hashlib.sha256(data).hexdigest() + '.' + ext
-    (DATA / 'covers' / name).write_bytes(data)
+    (data_dir() / 'covers' / name).write_bytes(data)
     return '/covers/' + name
 
 
@@ -345,7 +369,7 @@ def remote_cover(url):
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'Filmik/0.6.0', 'Accept': 'image/jpeg,image/png,image/webp'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'Filmik/0.7.0', 'Accept': 'image/jpeg,image/png,image/webp'})
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):
@@ -353,6 +377,11 @@ def remote_cover(url):
 
 
 def source_cover(db, work):
+    with configuration_db() as config:
+        return _source_cover(config, work)
+
+
+def _source_cover(db, work):
     sources = {'livro': 'openlibrary', 'jogo': 'igdb', 'musica': 'musicbrainz', 'album': 'musicbrainz'}
     if work['kind'] in sources and work['source'] == sources[work['kind']]:
         return catalogs.details(db, work['kind'], work['source_id']).get('remote_cover', '')
@@ -369,26 +398,42 @@ class Handler(SimpleHTTPRequestHandler):
         super().__init__(*args, directory=str(ROOT / 'static'), **kwargs)
 
     def end_headers(self):
+        if getattr(self, '_cookie', None):
+            self.send_header('Set-Cookie', self._cookie)
+            self._cookie = None
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'same-origin')
         self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https://image.tmdb.org https://s4.anilist.co https://covers.openlibrary.org https://images.igdb.com https://coverartarchive.org https://archive.org https://*.archive.org; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'")
         self.send_header('Cache-Control', 'no-store')
         super().end_headers()
 
-    def authorized(self):
-        if not PASSWORD:
-            return True
-        supplied = self.headers.get('Authorization', '')
+    def session_token(self):
         try:
-            credential = base64.b64decode(supplied.removeprefix('Basic ')).decode().split(':', 1)
-            ok = len(credential) == 2 and hmac.compare_digest(credential[0], 'filmik') and hmac.compare_digest(credential[1], PASSWORD)
-        except (ValueError, UnicodeError):
-            ok = False
-        if not ok:
-            self.send_response(401)
-            self.send_header('WWW-Authenticate', 'Basic realm="Filmik", charset="UTF-8"')
-            self.end_headers()
-        return ok
+            cookie = SimpleCookie()
+            cookie.load(self.headers.get('Cookie', ''))
+            return cookie['filmik_session'].value if 'filmik_session' in cookie else ''
+        except CookieError:
+            return ''
+
+    def session_cookie(self, token):
+        secure = os.environ.get('FILMIK_SECURE_COOKIE') == '1' or self.headers.get('X-Forwarded-Proto', '').split(',')[0].strip() == 'https'
+        self._cookie = 'filmik_session=' + token + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' + str(accounts.SESSION_SECONDS if token else 0) + ('; Secure' if secure else '')
+
+    def authorized(self, admin=False):
+        self.user = accounts.current(DATA, self.session_token())
+        if not self.user:
+            self.reply({'error': 'Entre na sua conta para continuar.'}, 401)
+            return False
+        if admin and self.user['role'] != 'admin':
+            self.reply({'error': 'Esta função é exclusiva de administradores.'}, 403)
+            return False
+        path = accounts.library(DATA, self.user)
+        _library.set(path)
+        if str(path) not in _initialized_libraries:
+            with _library_lock:
+                if str(path) not in _initialized_libraries:
+                    init_db()
+        return True
 
     def reply(self, value, status=200):
         body = json.dumps(value, ensure_ascii=False).encode()
@@ -401,34 +446,44 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path == '/healthz':
             return self.reply({'ok': True})
-        if not self.authorized():
-            return
         path = urllib.parse.urlsplit(self.path).path
+        if path in ('/', '/index.html', '/style.css', '/fonts.css', '/app.js', '/auth.js', '/icon.svg'):
+            return super().do_GET()
+        if path == '/api/auth/me':
+            return self.reply(accounts.status(DATA, self.session_token()))
+        if not self.authorized(admin=path in ('/api/settings', '/api/users')):
+            return
         try:
             with connect() as db:
                 if path == '/api/state':
                     return self.reply(state(db))
+                if path == '/api/users':
+                    with accounts.connect(DATA) as auth_db:
+                        return self.reply([accounts.public(row) for row in auth_db.execute('SELECT * FROM users ORDER BY id')])
                 if path == '/api/settings':
-                    configured = bool(os.environ.get('TMDB_TOKEN') or db.execute("SELECT 1 FROM settings WHERE key='tmdb_token' AND value!=''").fetchone())
-                    return self.reply({'tmdb_configured': configured, 'igdb_configured': bool(catalogs.setting(db, 'igdb_client_id') and catalogs.setting(db, 'igdb_client_secret'))})
+                    with configuration_db() as config:
+                        configured = bool(os.environ.get('TMDB_TOKEN') or config.execute("SELECT 1 FROM settings WHERE key='tmdb_token' AND value!=''").fetchone())
+                        return self.reply({'tmdb_configured': configured, 'igdb_configured': bool(catalogs.setting(config, 'igdb_client_id') and catalogs.setting(config, 'igdb_client_secret'))})
                 if path == '/api/search':
                     params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-                    return self.reply(search(db, params.get('q', [''])[0], params.get('kind', ['filme'])[0]))
+                    with configuration_db() as config:
+                        return self.reply(search(config, params.get('q', [''])[0], params.get('kind', ['filme'])[0]))
                 if path == '/api/catalog':
                     params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-                    return self.reply(catalog_details(db, params.get('kind', [''])[0], params.get('id', [''])[0]))
+                    with configuration_db() as config:
+                        return self.reply(catalog_details(config, params.get('kind', [''])[0], params.get('id', [''])[0]))
                 if path == '/api/export':
                     data = state(db)
                     data['version'] = 1
                     data['rating_scale'] = 5
-                    data['covers'] = {w['cover']: base64.b64encode((DATA / w['cover'].lstrip('/')).read_bytes()).decode() for w in data['works'] if w['cover'] and (DATA / w['cover'].lstrip('/')).is_file()}
+                    data['covers'] = {w['cover']: base64.b64encode((data_dir() / w['cover'].lstrip('/')).read_bytes()).decode() for w in data['works'] if w['cover'] and (data_dir() / w['cover'].lstrip('/')).is_file()}
                     return self.reply(data)
             if path.startswith('/api/'):
                 return self.reply({'error': 'Endereço não encontrado.'}, 404)
             if path.startswith('/covers/'):
                 if not re.fullmatch(r'/covers/[a-f0-9]{64}\.(jpg|png|webp)', path):
                     return self.send_error(404)
-                cover = DATA / path.lstrip('/')
+                cover = data_dir() / path.lstrip('/')
                 if not cover.is_file():
                     return self.send_error(404)
                 body = cover.read_bytes()
@@ -438,7 +493,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 return
-            return super().do_GET()
+            return self.reply({'error': 'Endereço não encontrado.'}, 404)
         except ValueError as error:
             self.reply({'error': str(error)}, 400)
         except Exception:
@@ -446,12 +501,13 @@ class Handler(SimpleHTTPRequestHandler):
             self.reply({'error': 'Não foi possível processar a solicitação.'}, 500)
 
     def do_HEAD(self):
-        if self.authorized():
+        path = urllib.parse.urlsplit(self.path).path
+        if path in ('/', '/index.html', '/style.css', '/fonts.css', '/app.js', '/auth.js', '/icon.svg'):
             super().do_HEAD()
+        else:
+            self.reply({'error': 'Método não disponível.'}, 405)
 
     def mutate(self):
-        if not self.authorized():
-            return
         if self.headers.get('X-Filmik') != '1':
             return self.reply({'error': 'Solicitação inválida.'}, 403)
         try:
@@ -462,6 +518,17 @@ class Handler(SimpleHTTPRequestHandler):
             if not isinstance(raw, dict):
                 raise ValueError('Dados inválidos.')
             path = urllib.parse.urlsplit(self.path).path
+            if path.startswith('/api/auth/'):
+                if length > 8192 or self.command != 'POST':
+                    return self.reply({'error': 'Solicitação inválida.'}, 400)
+                return self.auth_action(path, raw)
+            if not self.authorized(admin=path == '/api/settings' or path.startswith('/api/users')):
+                return
+            if path == '/api/users' and self.command == 'POST':
+                return self.reply(accounts.create_user(DATA, raw))
+            user_match = re.fullmatch(r'/api/users/(\d+)', path)
+            if user_match and self.command == 'PUT':
+                return self.reply(accounts.update_user(DATA, int(user_match[1]), raw))
             with connect() as db:
                 cover_match = re.fullmatch(r'/api/works/(\d+)/cover', path)
                 if cover_match and self.command == 'POST':
@@ -540,14 +607,16 @@ class Handler(SimpleHTTPRequestHandler):
                     db.commit()
                     return self.reply({'ok': True})
                 if path == '/api/settings' and self.command == 'POST':
+                    credentials = {}
                     for key in ('tmdb_token', 'igdb_client_id', 'igdb_client_secret'):
                         if key not in raw:
                             continue
                         token = str(raw[key]).strip()
                         if len(token) > 2000 or '\n' in token or '\r' in token:
                             raise ValueError('Credencial inválida.')
-                        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', (key, token))
-                    db.commit()
+                        credentials[key] = token
+                    with configuration_db() as config:
+                        config.executemany('INSERT OR REPLACE INTO settings VALUES (?,?)', credentials.items())
                     return self.reply({'ok': True})
                 if path == '/api/cover' and self.command == 'POST':
                     try:
@@ -576,7 +645,7 @@ class Handler(SimpleHTTPRequestHandler):
                         if save_cover(base64.b64decode(encoded, validate=True)) != name:
                             raise ValueError('Capa do backup inválida.')
                     # Keep a database snapshot before replacing the library.
-                    snapshot = DATA / ('antes-restauracao-' + dt.datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + secrets.token_hex(3) + '.sqlite3')
+                    snapshot = data_dir() / ('antes-restauracao-' + dt.datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + secrets.token_hex(3) + '.sqlite3')
                     with closing(sqlite3.connect(snapshot)) as backup:
                         db.backup(backup)
                     db.execute('DELETE FROM sessions')
@@ -662,12 +731,32 @@ class Handler(SimpleHTTPRequestHandler):
                 db.commit()
                 return self.reply({'id': int(record_id)})
         except sqlite3.IntegrityError:
-            self.reply({'error': 'Obra já cadastrada ou referência inválida no backup.'}, 409)
+            self.reply({'error': 'Registro ou usuário já cadastrado, ou referência inválida.'}, 409)
+        except PermissionError as error:
+            self.reply({'error': str(error)}, 429)
         except (ValueError, TypeError, KeyError) as error:
             self.reply({'error': str(error) or 'Dados inválidos.'}, 400)
         except Exception:
             self.log_error('Falha ao salvar dados')
             self.reply({'error': 'Não foi possível salvar. Confira o espaço e as permissões do armazenamento.'}, 500)
+
+    def auth_action(self, path, raw):
+        if path in ('/api/auth/setup', '/api/auth/login'):
+            action = accounts.setup if path.endswith('/setup') else accounts.login
+            user, token = action(DATA, raw, self.client_address[0])
+            self.session_cookie(token)
+            return self.reply({'user': user})
+        if not self.authorized():
+            return
+        if path == '/api/auth/logout':
+            accounts.logout(DATA, self.session_token())
+            self.session_cookie('')
+            return self.reply({'ok': True})
+        if path == '/api/auth/password':
+            token = accounts.change_password(DATA, self.user['id'], raw)
+            self.session_cookie(token)
+            return self.reply({'ok': True})
+        return self.reply({'error': 'Endereço não encontrado.'}, 404)
 
     do_POST = mutate
     do_PUT = mutate

@@ -9,7 +9,7 @@ const work=(id,title,genres,lists,status='quero-assistir')=>({id,title,kind:'fil
 const normalize=value=>value.normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
 async function until(predicate){for(let i=0;i<100;i++){if(predicate())return;await tick();}assert.fail('A interação não chegou ao estado esperado.');}
-async function setup(hash='biblioteca',extraWorks=[]){
+async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
   const dom=new JSDOM(fs.readFileSync(path.join(root,'static/index.html'),'utf8'),{url:'http://localhost/#'+hash,runScripts:'outside-only'});
   const win=dom.window;
   win.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
@@ -17,12 +17,17 @@ async function setup(hash='biblioteca',extraWorks=[]){
   win.confirm=()=>true;
   const state={works:[work(1,'Filme de ação','Ação, Aventura','Favoritos','concluido'),work(2,'História misteriosa','Mistério','','assistindo'),work(3,'Drama para rever','Drama','Rever')],sessions:[],categories:['Ação','Aventura','Drama','Ficção científica','Mistério'],lists:['Favoritos','Rever']};
   state.works.push(...extraWorks);
+  let user=authOptions.anonymous?null:{id:1,username:'admin',display_name:'Administrador',role:authOptions.role||'admin',active:1};
   const settings={};
   const requests=[];
   win.fetch=async(url,options={})=>{
     const body=options.body?JSON.parse(options.body):null;requests.push({url,body,method:options.method});
     let result;
-    if(url==='/api/settings'){if(body)Object.assign(settings,body);result={tmdb_configured:!!settings.tmdb_token,igdb_configured:!!(settings.igdb_client_id&&settings.igdb_client_secret)};}
+    if(url==='/api/auth/me')result={user,setup_required:!!authOptions.setup};
+    else if(url==='/api/auth/login'||url==='/api/auth/setup'){user={id:1,username:body.username,display_name:body.username,role:authOptions.role||'admin',active:1};result={user};}
+    else if(url==='/api/auth/logout'){user=null;result={ok:true};}
+    else if(url==='/api/users')result=[];
+    else if(url==='/api/settings'){if(body)Object.assign(settings,body);result={tmdb_configured:!!settings.tmdb_token,igdb_configured:!!(settings.igdb_client_id&&settings.igdb_client_secret)};}
     else if(url==='/api/state')result=structuredClone(state);
     else if(url==='/api/tags'){
       const catalog=body.type==='list'?state.lists:state.categories;
@@ -44,7 +49,7 @@ async function setup(hash='biblioteca',extraWorks=[]){
     else throw new Error('Requête inattendue: '+url);
     return {ok:true,json:async()=>result};
   };
-  win.eval(fs.readFileSync(path.join(root,'static/app.js'),'utf8'));
+  win.eval(fs.readFileSync(path.join(root,'static/auth.js'),'utf8')+'\n'+fs.readFileSync(path.join(root,'static/app.js'),'utf8'));
   await until(()=>win.document.querySelector('#page h1'));
   const $=s=>win.document.querySelector(s);
   const input=(s,value)=>{$(s).value=value;$(s).dispatchEvent(new win.Event('input',{bubbles:true}));};
@@ -208,4 +213,35 @@ test('botão na ficha recomenda e remove preservando a ficha aberta',async t=>{
 test('lista de recomendados fica em destaque em Minhas listas e não muda a biblioteca',async t=>{
   const x=await setup();t.after(()=>x.dom.window.close());x.$('[data-recommend="1"]').click();await until(()=>x.state.lists.includes('Recomendados por mim'));x.win.location.hash='listas';await until(()=>x.$('[data-list="0"]'));assert.match(x.$('[data-list="0"]').textContent,/Recomendados por mim/);x.$('[data-list="0"]').click();await until(()=>x.$('#list-collection'));assert.equal(x.win.document.querySelectorAll('#list-collection [data-work]').length,1);
   x.win.location.hash='biblioteca';await until(()=>x.$('#collection'));assert.equal(x.win.document.querySelectorAll('#collection [data-work]').length,3);
+});
+
+test('coração também recomenda livros, jogos, músicas e álbuns',async t=>{
+  const works=['livro','jogo','musica','album'].map((kind,i)=>({...work(i+4,kind,'',''),kind}));
+  const x=await setup('biblioteca',works);t.after(()=>x.dom.window.close());
+  for(const w of works){assert.ok(x.$('[data-recommend="'+w.id+'"]'));x.$('[data-recommend="'+w.id+'"]').click();await until(()=>x.$('[data-recommend="'+w.id+'"]').getAttribute('aria-pressed')==='true');x.$('[data-work="'+w.id+'"]').click();assert.ok(x.$('#recommend-work'));assert.match(x.$('#recommend-work').textContent,/Recomendado/);x.$('#close-modal').click();}
+});
+
+test('visitante vê somente login e não carrega a biblioteca',async t=>{
+  const x=await setup('biblioteca',[],{anonymous:true});t.after(()=>x.dom.window.close());
+  assert.ok(x.$('#login-form'));assert.ok(x.win.document.body.classList.contains('auth-screen'));assert.equal(x.$('#collection'),null);assert.ok(!x.requests.some(r=>r.url==='/api/state'));
+  x.input('#f-username','amigo');x.input('#f-password','senha-de-teste');x.submit('#login-form');await until(()=>x.$('#collection'));assert.ok(!x.win.document.body.classList.contains('auth-screen'));assert.ok(x.$('#logout'));
+});
+
+test('primeiro acesso solicita código local para criar administrador',async t=>{
+  const x=await setup('biblioteca',[],{anonymous:true,setup:true});t.after(()=>x.dom.window.close());
+  assert.ok(x.$('#f-code'));assert.match(x.$('#page h1').textContent,/Criar administrador/);x.input('#f-code','codigo-local');x.input('#f-username','dono');x.input('#f-password','senha-de-teste');x.submit('#login-form');await until(()=>x.requests.some(r=>r.url==='/api/auth/setup'));await until(()=>x.$('#collection'));
+});
+
+test('usuário padrão tem conta e backup próprios mas não vê configurações das APIs',async t=>{
+  const x=await setup('configuracoes',[],{role:'user'});t.after(()=>x.dom.window.close());
+  assert.ok(x.$('#password-form'));assert.ok(x.$('#export-data'));assert.equal(x.$('#settings-form'),null);assert.equal(x.$('#igdb-form'),null);assert.equal(x.$('#users-nav').hidden,true);assert.ok(!x.requests.some(r=>r.url==='/api/settings'));
+  x.win.location.hash='usuarios';await until(()=>x.$('#password-form'));await tick();assert.ok(!x.requests.some(r=>r.url==='/api/users'));assert.equal(x.$('#new-user-form'),null);
+});
+
+test('administrador vê APIs e pode criar conta padrão pela interface',async t=>{
+  const x=await setup('usuarios');t.after(()=>x.dom.window.close());assert.equal(x.$('#users-nav').hidden,false);await until(()=>x.$('#new-user-form'));x.input('#f-username','amigo');x.input('#f-password','senha-amigo-teste');assert.equal(x.$('#new-role').value,'user');x.submit('#new-user-form');await until(()=>x.requests.some(r=>r.url==='/api/users'&&r.body));assert.equal(x.requests.find(r=>r.url==='/api/users'&&r.body).body.role,'user');
+});
+
+test('sair fecha ficha e remove dados privados da página',async t=>{
+  const x=await setup();t.after(()=>x.dom.window.close());x.$('[data-work="1"]').click();assert.equal(x.$('#modal').open,true);x.$('#logout').click();await until(()=>x.$('#login-form'));assert.equal(x.$('#modal').open,false);assert.equal(x.$('#collection'),null);assert.ok(x.win.document.body.classList.contains('auth-screen'));
 });

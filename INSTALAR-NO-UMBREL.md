@@ -1,8 +1,8 @@
 # Instalar Filmik no Umbrel de Hnnrik
 
-Este pacote está configurado para **https://github.com/Hnnrik/filmik** e **ghcr.io/hnnrik/filmik:0.6.0**. Esses endereços só funcionarão após você criar o repositório e publicar a imagem. O aplicativo roda no Raspberry Pi 5; o GitHub distribui o código e a imagem.
+Este pacote está configurado para **https://github.com/Hnnrik/filmik** e **ghcr.io/hnnrik/filmik:0.7.0**. Esses endereços só funcionarão após você criar o repositório e publicar a imagem. O aplicativo roda no Raspberry Pi 5; o GitHub distribui o código e a imagem.
 
-Se você já usa o Filmik, siga primeiro [ATUALIZAR-0.6.0.md](ATUALIZAR-0.6.0.md), preservando sua instalação e seus dados.
+Se você já usa o Filmik, siga primeiro [ATUALIZAR-0.7.0.md](ATUALIZAR-0.7.0.md), preservando sua instalação e seus dados.
 
 ## 1. Criar o repositório
 
@@ -17,7 +17,7 @@ Se o repositório `filmik` já existir com outro projeto, não substitua os arqu
 
 ## 2. Enviar os arquivos
 
-Extraia `Filmik-0.6.0-Hnnrik-Umbrel.zip` no computador. Abra a pasta `Filmik` extraída.
+Extraia `Filmik-0.7.0-Hnnrik-Umbrel.zip` no computador. Abra a pasta `Filmik` extraída.
 
 No repositório, escolha **uploading an existing file** (repositório vazio) ou **Add file > Upload files**. Arraste o conteúdo de dentro da pasta `Filmik`, não a pasta inteira, para a página. Salve com **Commit changes** na branch **main**.
 
@@ -37,7 +37,7 @@ Se a execução falhar, abra a etapa vermelha para ler o erro. Não avance para 
 
 No perfil GitHub **Hnnrik**, abra **Packages** e selecione **filmik**. Em **Package settings**, procure **Change visibility**, na seção **Danger Zone**, e marque **Public**. Confirme o nome solicitado.
 
-O pacote Docker pode nascer privado mesmo quando o repositório é público. Tornar somente o repositório público não basta. O pacote deve mostrar a versão `0.6.0` e estar público antes de continuar. Não coloque credenciais do GitHub nos arquivos do Umbrel.
+O pacote Docker pode nascer privado mesmo quando o repositório é público. Tornar somente o repositório público não basta. O pacote deve mostrar a versão `0.7.0` e estar público antes de continuar. Não coloque credenciais do GitHub nos arquivos do Umbrel.
 
 ## 5. Instalar no Umbrel
 
@@ -51,7 +51,7 @@ https://github.com/Hnnrik/filmik
 
 Abra a loja **Filmik**, escolha **Filmik** e clique em **Install / Instalar**. Ao terminar, abra pelo ícone na tela inicial.
 
-Se aparecer erro de download da imagem, confira a execução do Actions, a versão `0.6.0` e a visibilidade pública do pacote. A porta 3080 deve estar livre; se já estiver executando o Filmik por Docker independente, exporte um backup e pare essa instalação antes.
+Se aparecer erro de download da imagem, confira a execução do Actions, a versão `0.7.0` e a visibilidade pública do pacote. A porta 3080 deve estar livre; se já estiver executando o Filmik por Docker independente, exporte um backup e pare essa instalação antes.
 
 Se o app não iniciar por erro de permissão em `/data`, é necessário verificar o proprietário da pasta de dados no servidor, usando o terminal do Umbrel. O serviço roda como UID/GID 1000. Não mude permissões de outras pastas nem edite arquivos internos do umbrelOS para contornar o erro.
 
@@ -63,4 +63,9 @@ Exporte um backup pelo aplicativo depois de cadastrar suas primeiras obras. A in
 
 ## Próximas versões
 
-O workflow manual publica a versão inicial `0.6.0`. Para uma atualização, altere a versão no manifesto `filmik-biblioteca/umbrel-app.yml`, a tag da imagem no Compose da loja e as tags/labels do workflow antes de publicar. Evite substituir uma versão já distribuída: use uma versão nova para que o Umbrel identifique a atualização.
+O workflow manual publica a versão inicial `0.7.0`. Para uma atualização, altere a versão no manifesto `filmik-biblioteca/umbrel-app.yml`, a tag da imagem no Compose da loja e as tags/labels do workflow antes de publicar. Evite substituir uma versão já distribuída: use uma versão nova para que o Umbrel identifique a atualização.
+
+
+## Primeiro acesso e contas
+
+Após instalar, siga [ATUALIZAR-0.7.0.md](ATUALIZAR-0.7.0.md) para obter o código inicial no terminal e criar seu administrador. Não existe senha padrão. O administrador cria as outras contas em Usuários; cada pessoa tem sua própria biblioteca.

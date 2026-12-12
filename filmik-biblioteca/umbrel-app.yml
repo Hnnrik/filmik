@@ -4,7 +4,7 @@ name: Filmik
 tagline: Seu diário de filmes, livros, jogos e música
 icon: https://raw.githubusercontent.com/Hnnrik/filmik/main/filmik-biblioteca/icon.svg
 category: media
-version: "0.6.0"
+version: "0.7.0"
 port: 3080
 description: >-
   Biblioteca pessoal de filmes, séries, animes, livros, jogos, músicas e álbuns.
@@ -19,9 +19,10 @@ repo: https://github.com/Hnnrik/filmik
 support: https://github.com/Hnnrik/filmik/issues
 gallery: []
 releaseNotes: >-
-  Lista padrão Recomendados por mim, destacada em Minhas listas. Atalho de coração
-  nos cartões de filmes e botão na ficha para recomendar ou remover em um clique.
-  Preserva outras listas, obras, sessões, resenhas, estrelas e credenciais existentes.
+  Login com bibliotecas individuais e perfis de administrador e usuário padrão.
+  Configurações de API restritas aos administradores. Recomendações por coração
+  também nos livros, jogos, músicas e álbuns. O primeiro administrador mantém
+  o catálogo existente; use o código de configuração obtido no terminal.
 dependencies: []
 path: ""
 defaultUsername: ""
