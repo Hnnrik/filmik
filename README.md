@@ -4,7 +4,7 @@ Aplicação pessoal de filmes, séries, animes, livros, jogos, músicas e álbun
 
 Para a instalação na conta **Hnnrik**, siga [INSTALAR-NO-UMBREL.md](INSTALAR-NO-UMBREL.md). A raiz deste projeto já contém a loja e o workflow manual de publicação, configurados para `Hnnrik/filmik`. Os endereços só estarão disponíveis depois de publicar o repositório e a imagem. As instruções genéricas abaixo também permitem adaptar para outras contas.
 
-**Versão 0.5.0:** para atualizar uma instalação existente, siga [ATUALIZAR-0.5.0.md](ATUALIZAR-0.5.0.md). Esta versão inclui livros, jogos, músicas e álbuns. Configure as fontes seguindo [CONFIGURAR-APIS.md](CONFIGURAR-APIS.md).
+**Versão 0.6.0:** para atualizar uma instalação existente, siga [ATUALIZAR-0.6.0.md](ATUALIZAR-0.6.0.md). Esta versão adiciona a lista padrão Recomendados por mim e atalhos de recomendação nos filmes. Configure as fontes seguindo [CONFIGURAR-APIS.md](CONFIGURAR-APIS.md).
 
 ## O que está implementado
 
@@ -69,15 +69,15 @@ A integração segue o [modelo oficial de loja comunitária](https://github.com/
 2. Publique uma imagem Docker com suporte ARM64 no seu registry. Em um computador com Docker Buildx, autentique-se no registry e execute, substituindo `SEU_USUARIO` pelo usuário real em minúsculas:
 
 ```sh
-docker buildx build --platform linux/arm64,linux/amd64 -t ghcr.io/SEU_USUARIO/filmik:0.5.0 --push .
+docker buildx build --platform linux/arm64,linux/amd64 -t ghcr.io/SEU_USUARIO/filmik:0.6.0 --push .
 ```
 
-Alternativamente, no próprio Raspberry, `docker build -t ghcr.io/SEU_USUARIO/filmik:0.5.0 .` e `docker push ghcr.io/SEU_USUARIO/filmik:0.5.0` publicam uma imagem ARM64. A imagem deve ficar pública para o Umbrel baixá-la sem credenciais adicionais. Tokens do registry ficam no login Docker, nunca no código ou nos arquivos da loja.
+Alternativamente, no próprio Raspberry, `docker build -t ghcr.io/SEU_USUARIO/filmik:0.6.0 .` e `docker push ghcr.io/SEU_USUARIO/filmik:0.6.0` publicam uma imagem ARM64. A imagem deve ficar pública para o Umbrel baixá-la sem credenciais adicionais. Tokens do registry ficam no login Docker, nunca no código ou nos arquivos da loja.
 
 3. Gere a loja, substituindo os exemplos pelos endereços reais:
 
 ```sh
-python prepare_umbrel.py --repo https://github.com/SEU_USUARIO/filmik-apps --image ghcr.io/SEU_USUARIO/filmik:0.5.0
+python prepare_umbrel.py --repo https://github.com/SEU_USUARIO/filmik-apps --image ghcr.io/SEU_USUARIO/filmik:0.6.0
 ```
 
 4. Publique **o conteúdo** de `umbrel-store/` na raiz da branch `main` do repositório da loja. Sua estrutura será:

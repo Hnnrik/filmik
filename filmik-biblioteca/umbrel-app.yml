@@ -4,7 +4,7 @@ name: Filmik
 tagline: Seu diário de filmes, livros, jogos e música
 icon: https://raw.githubusercontent.com/Hnnrik/filmik/main/filmik-biblioteca/icon.svg
 category: media
-version: "0.5.0"
+version: "0.6.0"
 port: 3080
 description: >-
   Biblioteca pessoal de filmes, séries, animes, livros, jogos, músicas e álbuns.
@@ -19,10 +19,9 @@ repo: https://github.com/Hnnrik/filmik
 support: https://github.com/Hnnrik/filmik/issues
 gallery: []
 releaseNotes: >-
-  Novos tipos: livros, jogos, músicas e álbuns. Sessões com páginas lidas,
-  tempo jogado ou de escuta e faixas ouvidas. Status por tipo, categorias novas,
-  busca gratuita em Open Library, IGDB e MusicBrainz. Credenciais IGDB configuráveis
-  na interface. Preserva listas, sessões, resenhas e notas de 0 a 5 estrelas.
+  Lista padrão Recomendados por mim, destacada em Minhas listas. Atalho de coração
+  nos cartões de filmes e botão na ficha para recomendar ou remover em um clique.
+  Preserva outras listas, obras, sessões, resenhas, estrelas e credenciais existentes.
 dependencies: []
 path: ""
 defaultUsername: ""

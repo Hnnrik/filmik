@@ -22,6 +22,7 @@ DATA = Path(os.environ.get('FILMIK_DATA', ROOT / 'data'))
 PASSWORD = os.environ.get('FILMIK_PASSWORD', '')
 KINDS = ('filme', 'serie', 'anime', 'livro', 'jogo', 'musica', 'album')
 STATUSES = ('quero-assistir', 'assistindo', 'pausado', 'concluido', 'abandonado')
+RECOMMENDATIONS = 'Recomendados por mim'
 FIELDS = ('title', 'kind', 'year', 'genres', 'synopsis', 'cover', 'status', 'rating', 'review', 'total_episodes', 'runtime', 'lists', 'source', 'source_id')
 EXTRA_COLUMNS = {'creator': 'TEXT DEFAULT ""', 'publisher': 'TEXT DEFAULT ""', 'isbn': 'TEXT DEFAULT ""',
                  'edition': 'TEXT DEFAULT ""', 'platform': 'TEXT DEFAULT ""', 'album_title': 'TEXT DEFAULT ""',
@@ -87,6 +88,10 @@ def init_db():
             genres = register_tags(db, 'category', row['genres'])
             lists = register_tags(db, 'list', row['lists'])
             db.execute('UPDATE works SET genres=?, lists=? WHERE id=?', (genres, lists, row['id']))
+        # Seed once: keep an existing list, and respect intentional deletion on later restarts.
+        if not db.execute("SELECT 1 FROM settings WHERE key='recommendations_seeded'").fetchone():
+            register_tag(db, 'list', RECOMMENDATIONS)
+            db.execute("INSERT INTO settings VALUES ('recommendations_seeded', '1')")
 
 
 def tag_key(name):
@@ -245,7 +250,7 @@ def state(db):
 
 def fetch_json(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Filmik/1.0', 'Content-Type': 'application/json', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Filmik/0.6.0', 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -340,7 +345,7 @@ def remote_cover(url):
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'Filmik/0.3.0', 'Accept': 'image/jpeg,image/png,image/webp'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'Filmik/0.6.0', 'Accept': 'image/jpeg,image/png,image/webp'})
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):
@@ -475,6 +480,23 @@ class Handler(SimpleHTTPRequestHandler):
                     name = register_tag(db, kind, raw.get('name'))
                     db.commit()
                     return self.reply({'name': name, 'type': kind})
+                if path == '/api/lists/member' and self.command == 'POST':
+                    name = clean_tag(raw.get('name'))
+                    work_id = number(raw.get('work_id'), 'Obra', 1, 2**31, integer=True)
+                    db.execute('BEGIN IMMEDIATE')
+                    work = db.execute('SELECT lists FROM works WHERE id=?', (work_id,)).fetchone()
+                    if not work:
+                        return self.reply({'error': 'Obra não encontrada.'}, 404)
+                    name = register_tag(db, 'list', name)
+                    names = [n.strip() for n in work['lists'].split(',') if n.strip()]
+                    if not any(tag_key(n) == tag_key(name) for n in names):
+                        names.append(name)
+                    text = ', '.join(names)
+                    if len(text) > 1000:
+                        raise ValueError('Esta obra já tem listas demais.')
+                    db.execute('UPDATE works SET lists=? WHERE id=?', (text, work_id))
+                    db.commit()
+                    return self.reply({'ok': True, 'name': name})
                 if path == '/api/lists/members' and self.command == 'PUT':
                     name = clean_tag(raw.get('name'))
                     record = db.execute("SELECT name FROM tag_catalog WHERE kind='list' AND name_key=?", (tag_key(name),)).fetchone()

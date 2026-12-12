@@ -33,7 +33,8 @@ async function setup(hash='biblioteca',extraWorks=[]){
       for(const w of state.works){const tags=w.lists.split(',').map(x=>x.trim()).filter(x=>x&&x!==body.name);if(body.work_ids.includes(w.id))tags.push(body.name);w.lists=tags.join(', ');}
       result={ok:true};
     }else if(url==='/api/lists/member'||url==='/api/lists'){
-      for(const w of state.works){if(url==='/api/lists'||w.id===body.work_id)w.lists=w.lists.split(',').map(x=>x.trim()).filter(x=>x&&x!==body.name).join(', ');}
+      for(const w of state.works){if(url==='/api/lists'||w.id===body.work_id){const names=w.lists.split(',').map(x=>x.trim()).filter(x=>x&&x!==body.name);if(options.method==='POST')names.push(body.name);w.lists=names.join(', ');}}
+      if(options.method==='POST'&&!state.lists.includes(body.name))state.lists.push(body.name);
       if(url==='/api/lists')state.lists=state.lists.filter(n=>n!==body.name);result={ok:true};
     }else if(url==='/api/works'){
       const id=Math.max(...state.works.map(w=>w.id))+1;state.works.push({...body,id,status:'quero-assistir',progress:0});result={id};
@@ -191,4 +192,20 @@ test('configuração IGDB fica na página de configurações e não preenche seg
   const x=await setup('configuracoes');t.after(()=>x.dom.window.close());await until(()=>x.$('#igdb-form'));
   x.input('#igdb-id','client');x.input('#igdb-secret','private');x.submit('#igdb-form');await until(()=>x.requests.some(r=>r.url==='/api/settings'&&r.body?.igdb_client_secret));await until(()=>x.$('#igdb-secret').value==='');
   assert.equal(x.requests.find(r=>r.body?.igdb_client_secret).body.igdb_client_secret,'private');assert.match(x.$('#igdb-state').textContent,/salvas/);
+});
+
+test('atalho do coração recomenda filme em um clique sem abrir a ficha',async t=>{
+  const x=await setup();t.after(()=>x.dom.window.close());const button=x.$('[data-recommend="1"]');assert.equal(button.getAttribute('aria-pressed'),'false');button.click();
+  await until(()=>x.$('[data-recommend="1"]').getAttribute('aria-pressed')==='true');assert.equal(x.$('#modal').open,false);assert.equal(x.state.works[0].lists,'Favoritos, Recomendados por mim');assert.ok(x.state.lists.includes('Recomendados por mim'));
+  x.$('[data-recommend="1"]').click();await until(()=>x.$('[data-recommend="1"]').getAttribute('aria-pressed')==='false');assert.equal(x.state.works[0].lists,'Favoritos');
+});
+
+test('botão na ficha recomenda e remove preservando a ficha aberta',async t=>{
+  const x=await setup();t.after(()=>x.dom.window.close());x.$('[data-work="2"]').click();x.$('#recommend-work').click();await until(()=>x.$('#recommend-work').getAttribute('aria-pressed')==='true');assert.equal(x.$('#modal').open,true);assert.match(x.$('#recommend-work').textContent,/Recomendado por mim/);
+  x.$('#recommend-work').click();await until(()=>x.$('#recommend-work').getAttribute('aria-pressed')==='false');assert.equal(x.state.works[1].lists,'');
+});
+
+test('lista de recomendados fica em destaque em Minhas listas e não muda a biblioteca',async t=>{
+  const x=await setup();t.after(()=>x.dom.window.close());x.$('[data-recommend="1"]').click();await until(()=>x.state.lists.includes('Recomendados por mim'));x.win.location.hash='listas';await until(()=>x.$('[data-list="0"]'));assert.match(x.$('[data-list="0"]').textContent,/Recomendados por mim/);x.$('[data-list="0"]').click();await until(()=>x.$('#list-collection'));assert.equal(x.win.document.querySelectorAll('#list-collection [data-work]').length,1);
+  x.win.location.hash='biblioteca';await until(()=>x.$('#collection'));assert.equal(x.win.document.querySelectorAll('#collection [data-work]').length,3);
 });

@@ -11,7 +11,7 @@ def prepare(repo, image, output):
     if not re.fullmatch(r'[a-z0-9][a-z0-9./_-]+:[A-Za-z0-9_.-]+(?:@sha256:[a-f0-9]{64})?', image):
         raise ValueError('Informe a imagem com versão, por exemplo ghcr.io/usuario/filmik:0.1.0.')
     image_tag = image.split('@')[0].rsplit(':', 1)[1]
-    version = image_tag if re.fullmatch(r'\d+\.\d+\.\d+', image_tag) else '0.5.0'
+    version = image_tag if re.fullmatch(r'\d+\.\d+\.\d+', image_tag) else '0.6.0'
     output.mkdir(parents=True, exist_ok=True)
     app=output/'filmik-biblioteca'
     app.mkdir(exist_ok=True)
@@ -54,8 +54,8 @@ repo: {repo}
 support: {repo}/issues
 gallery: []
 releaseNotes: >-
-  Livros, jogos, músicas e álbuns, progresso por páginas e faixas e tempo de sessão.
-  Configuração IGDB na interface. Listas, estrelas e histórico preservados.
+  Lista padrão Recomendados por mim e atalhos de coração nos cartões de filmes
+  e nas fichas. Adição e remoção em um clique, preservando os demais dados.
 dependencies: []
 path: ""
 defaultUsername: ""

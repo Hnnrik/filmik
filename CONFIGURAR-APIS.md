@@ -1,4 +1,4 @@
-# APIs gratuitas do Filmik 0.5.0
+# APIs gratuitas do Filmik 0.6.0
 
 O aplicativo consulta os catálogos somente quando você pesquisa ou importa uma obra. Sua biblioteca, capas já salvas, listas, resenhas e sessões ficam no Raspberry. Não há download de livros, jogos ou áudio completo, nem sincronização de contas pessoais de escuta ou jogos.
 

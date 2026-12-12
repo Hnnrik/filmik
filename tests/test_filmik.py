@@ -148,7 +148,7 @@ class FilmikTests(unittest.TestCase):
         server.init_db()
         state=self.request('/api/state')[1]
         self.assertIn('Cinema brasileiro',state['categories'])
-        self.assertEqual(state['lists'],['Fim de semana'])
+        self.assertEqual(state['lists'],['Fim de semana',server.RECOMMENDATIONS])
         self.assertEqual(state['works'],[])
 
     def test_tag_validation(self):
@@ -416,6 +416,40 @@ class FilmikTests(unittest.TestCase):
         self.assertEqual(state['sessions'][0]['comment'],'Sessão antiga')
         self.assertEqual(state['sessions'][0]['rating'],4)
         self.assertEqual(state['works'][0]['status'],'concluido')
+
+    def test_default_recommendations_list_is_seeded_once_without_duplicates(self):
+        self.assertIn(server.RECOMMENDATIONS,self.request('/api/state')[1]['lists'])
+        server.init_db()
+        self.assertEqual(self.request('/api/state')[1]['lists'].count(server.RECOMMENDATIONS),1)
+        self.request('/api/lists','DELETE',{'name':server.RECOMMENDATIONS})
+        server.init_db()
+        self.assertNotIn(server.RECOMMENDATIONS,self.request('/api/state')[1]['lists'])
+
+    def test_quick_recommendation_preserves_other_lists_sessions_and_is_idempotent(self):
+        work_id=self.work(kind='filme',lists='Favoritos, Rever',review='Anterior')
+        self.session(work_id,rating=4,status='concluido')
+        for _ in range(2):
+            self.assertEqual(self.request('/api/lists/member','POST',{'name':server.RECOMMENDATIONS,'work_id':work_id})[0],200)
+        state=self.request('/api/state')[1]
+        self.assertEqual(state['works'][0]['lists'],'Favoritos, Rever, '+server.RECOMMENDATIONS)
+        self.assertEqual(state['works'][0]['review'],'Anterior')
+        self.assertEqual(state['sessions'][0]['rating'],4)
+        self.assertEqual(state['works'][0]['status'],'concluido')
+        self.request('/api/lists/member','DELETE',{'name':server.RECOMMENDATIONS,'work_id':work_id})
+        self.assertEqual(self.request('/api/state')[1]['works'][0]['lists'],'Favoritos, Rever')
+        self.request('/api/lists','DELETE',{'name':server.RECOMMENDATIONS})
+        self.request('/api/lists/member','POST',{'name':server.RECOMMENDATIONS,'work_id':work_id})
+        self.assertIn(server.RECOMMENDATIONS,self.request('/api/state')[1]['lists'])
+
+    def test_recommendations_are_preserved_by_backup_and_missing_work_does_not_create_list(self):
+        self.request('/api/lists','DELETE',{'name':server.RECOMMENDATIONS})
+        self.assertEqual(self.request('/api/lists/member','POST',{'name':server.RECOMMENDATIONS,'work_id':9999})[0],404)
+        self.assertNotIn(server.RECOMMENDATIONS,self.request('/api/state')[1]['lists'])
+        work_id=self.work(kind='filme')
+        self.request('/api/lists/member','POST',{'name':server.RECOMMENDATIONS,'work_id':work_id})
+        backup=self.request('/api/export')[1]
+        self.assertEqual(self.request('/api/restore','POST',backup)[0],200)
+        self.assertIn(server.RECOMMENDATIONS,self.request('/api/state')[1]['works'][0]['lists'])
 
 
 if __name__ == '__main__':

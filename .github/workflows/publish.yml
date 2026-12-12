@@ -53,11 +53,11 @@ jobs:
           platforms: linux/arm64,linux/amd64
           push: true
           tags: |
-            ghcr.io/hnnrik/filmik:0.5.0
+            ghcr.io/hnnrik/filmik:0.6.0
             ghcr.io/hnnrik/filmik:latest
           labels: |
             org.opencontainers.image.title=Filmik
-            org.opencontainers.image.version=0.5.0
+            org.opencontainers.image.version=0.6.0
             org.opencontainers.image.source=https://github.com/Hnnrik/filmik
           cache-from: type=gha
           cache-to: type=gha,mode=max
