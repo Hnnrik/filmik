@@ -159,6 +159,33 @@ test('cadastro não mostra status e sessão salva e exibe o status escolhido',as
   x.$('[data-work="1"]').click();assert.match(x.$('.session-status').textContent,/Pausado/);
 });
 
+test('série continua após o último episódio e envia o intervalo até onde assisti',async t=>{
+  const x=await setup('biblioteca',[{...work(4,'Série','',''),kind:'serie',total_episodes:30}]);t.after(()=>x.dom.window.close());
+  x.$('[data-work="4"]').click();x.$('#log-work').click();
+  assert.equal(x.$('#f-episode_start').value,'1');x.input('#f-episode_end','5');x.submit('#session-form');await until(()=>!x.$('#modal').open);
+  x.$('[data-work="4"]').click();x.$('#log-work').click();
+  assert.equal(x.$('#f-episode_start').value,'6');assert.equal(x.$('#f-episode_end').value,'6');
+  x.input('#f-episode_end','10');x.submit('#session-form');await until(()=>x.state.sessions.length===2);
+  const saved=x.requests.filter(r=>r.url==='/api/sessions').at(-1).body;
+  assert.equal(saved.episode_start,'6');assert.equal(saved.episode_end,'10');
+  await until(()=>!x.$('#modal').open);x.$('[data-work="4"]').click();x.$('[data-edit-session="1"]').click();
+  assert.equal(x.$('#f-episode_start').value,'1');assert.equal(x.$('#f-episode_end').value,'5');
+});
+
+test('continuação respeita temporada e obra, e permite reassistir do início',async t=>{
+  const x=await setup('biblioteca',[{...work(4,'Série','',''),kind:'serie'},{...work(5,'Anime','',''),kind:'anime'}]);t.after(()=>x.dom.window.close());
+  x.state.sessions.push({id:1,work_id:4,season:2,episode_start:1,episode_end:5,date:'2026-01-01',rewatch:false,status_order:1});
+  x.state.sessions.push({id:2,work_id:4,season:2,episode_start:1,episode_end:2,date:'2026-01-02',rewatch:true,status_order:2});
+  x.$('[data-work="1"]').click();x.$('#log-work').click();x.submit('#session-form');await until(()=>!x.$('#modal').open);
+  x.$('[data-work="4"]').click();x.$('#log-work').click();
+  assert.equal(x.$('#f-season').value,'2');assert.equal(x.$('#f-episode_start').value,'6');
+  x.input('#f-season','3');assert.equal(x.$('#f-episode_start').value,'1');
+  x.input('#f-season','2');assert.equal(x.$('#f-episode_start').value,'6');
+  x.$('[name=rewatch]').checked=true;x.$('[name=rewatch]').dispatchEvent(new x.win.Event('change'));assert.equal(x.$('#f-episode_start').value,'1');
+  x.$('[name=rewatch]').checked=false;x.$('[name=rewatch]').dispatchEvent(new x.win.Event('change'));assert.equal(x.$('#f-episode_start').value,'6');
+  x.$('#session-work').value='5';x.$('#session-work').dispatchEvent(new x.win.Event('change'));assert.equal(x.$('#f-season').value,'1');assert.equal(x.$('#f-episode_start').value,'1');
+});
+
 test('trocar a obra da sessão seleciona o status atual da nova obra',async t=>{
   const x=await setup();t.after(()=>x.dom.window.close());x.$('[data-work="1"]').click();x.$('#log-work').click();
   assert.equal(x.$('#session-status').value,'concluido');x.$('#session-work').value='2';x.$('#session-work').dispatchEvent(new x.win.Event('change'));assert.equal(x.$('#session-status').value,'assistindo');
