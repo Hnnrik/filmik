@@ -17,6 +17,7 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
   win.confirm=()=>true;
   const state={works:[work(1,'Filme de ação','Ação, Aventura','Favoritos','concluido'),work(2,'História misteriosa','Mistério','','assistindo'),work(3,'Drama para rever','Drama','Rever')],sessions:[],categories:['Ação','Aventura','Drama','Ficção científica','Mistério'],lists:['Favoritos','Rever']};
   state.works.push(...extraWorks);
+  state.sessions.push(...(authOptions.sessions||[]));
   let user=authOptions.anonymous?null:{id:1,username:'admin',display_name:'Administrador',role:authOptions.role||'admin',active:1};
   const settings={};
   const requests=[];
@@ -281,4 +282,27 @@ test('administrador vê APIs e pode criar conta padrão pela interface',async t=
 
 test('sair fecha ficha e remove dados privados da página',async t=>{
   const x=await setup();t.after(()=>x.dom.window.close());x.$('[data-work="1"]').click();assert.equal(x.$('#modal').open,true);x.$('#logout').click();await until(()=>x.$('#login-form'));assert.equal(x.$('#modal').open,false);assert.equal(x.$('#collection'),null);assert.ok(x.win.document.body.classList.contains('auth-screen'));
+});
+
+
+test('retrospectiva começa na semana e cruza o ano sem misturar tipos de mídia',async t=>{
+  const entries=[{id:1,work_id:1,date:'2025-12-29'},{id:2,work_id:4,date:'2026-01-04',season:1,episode_start:1,episode_end:5},{id:3,work_id:1,date:'2026-01-05'},{id:4,work_id:1,date:'2025-12-28'}];
+  const x=await setup('estatisticas',[{...work(4,'Série','',''),kind:'serie'}],{sessions:entries});t.after(()=>x.dom.window.close());
+  const change=(selector,value)=>{x.$(selector).value=value;x.$(selector).dispatchEvent(new x.win.Event('change'));};
+  assert.equal(x.$('#stats-period').value,'week');
+  change('#stats-date','2026-01-01');assert.equal(x.win.document.querySelectorAll('.bar-wrap').length,7);assert.equal(x.$('.stat strong').textContent,'2');assert.match(x.$('.bars').getAttribute('aria-label'),/29\/12: 1/);assert.match(x.$('.bars').getAttribute('aria-label'),/04\/01: 1/);
+  change('#stats-kind','serie');assert.equal(x.$('.stat strong').textContent,'1');assert.equal(x.win.document.querySelectorAll('.stat strong')[1].textContent,'5');
+  change('#stats-kind','filme');assert.equal(x.$('.stat strong').textContent,'1');assert.equal(x.win.document.querySelectorAll('.stat strong')[1].textContent,'0');
+  change('#stats-period','all');assert.equal(x.$('.stat strong').textContent,'3');assert.equal(x.$('#stats-date').hidden,true);assert.equal(x.win.document.querySelectorAll('.bar-wrap').length,2);
+});
+
+test('mês, ano e tudo filtram totais e gráfico, inclusive fevereiro bissexto e biblioteca vazia',async t=>{
+  const entries=[{id:1,work_id:1,date:'2024-02-29'},{id:2,work_id:1,date:'2024-03-01'},{id:3,work_id:1,date:'2025-02-28'}];
+  const x=await setup('estatisticas',[],{sessions:entries});t.after(()=>x.dom.window.close());
+  const change=(selector,value)=>{x.$(selector).value=value;x.$(selector).dispatchEvent(new x.win.Event('change'));};
+  change('#stats-date','2024-02-15');change('#stats-period','month');assert.equal(x.$('.stat strong').textContent,'1');assert.equal(x.win.document.querySelectorAll('.bar-wrap').length,29);
+  change('#stats-period','year');assert.equal(x.$('.stat strong').textContent,'2');assert.equal(x.win.document.querySelectorAll('.bar-wrap').length,12);
+  change('#stats-period','all');assert.equal(x.$('.stat strong').textContent,'3');
+  change('#stats-kind','livro');assert.equal(x.$('.stat strong').textContent,'0');assert.doesNotMatch(x.$('#stats-content').innerHTML,/NaN|Infinity/);
+  change('#stats-period','week');assert.equal(x.$('#stats-date').hidden,false);assert.equal(x.win.document.querySelectorAll('.bar-wrap').length,7);
 });

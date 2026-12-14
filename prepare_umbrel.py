@@ -11,7 +11,7 @@ def prepare(repo, image, output):
     if not re.fullmatch(r'[a-z0-9][a-z0-9./_-]+:[A-Za-z0-9_.-]+(?:@sha256:[a-f0-9]{64})?', image):
         raise ValueError('Informe a imagem com versão, por exemplo ghcr.io/usuario/filmik:0.1.0.')
     image_tag = image.split('@')[0].rsplit(':', 1)[1]
-    version = image_tag if re.fullmatch(r'\d+\.\d+\.\d+', image_tag) else '0.8.0'
+    version = image_tag if re.fullmatch(r'\d+\.\d+\.\d+', image_tag) else '0.8.1'
     output.mkdir(parents=True, exist_ok=True)
     app=output/'filmik-biblioteca'
     app.mkdir(exist_ok=True)
@@ -54,9 +54,9 @@ repo: {repo}
 support: {repo}/issues
 gallery: []
 releaseNotes: >-
-  Novo nome Intencine. Recomendacoes em todos os tipos de midia, incluindo
-  series e animes. Musicas e albuns identificados como Beta.
-  Mantem contas, bibliotecas, listas e historico da instalacao existente.
+  Retrospectiva com filtro por tipo de midia e periodos semana, mes, ano e tudo.
+  Semana selecionada por padrao e data de referencia para consultar o historico.
+  Totais e graficos seguem os mesmos filtros.
 dependencies: []
 path: ""
 defaultUsername: ""
