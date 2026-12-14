@@ -242,10 +242,20 @@ test('lista de recomendados fica em destaque em Minhas listas e não muda a bibl
   x.win.location.hash='biblioteca';await until(()=>x.$('#collection'));assert.equal(x.win.document.querySelectorAll('#collection [data-work]').length,3);
 });
 
-test('coração também recomenda livros, jogos, músicas e álbuns',async t=>{
-  const works=['livro','jogo','musica','album'].map((kind,i)=>({...work(i+4,kind,'',''),kind}));
+test('coração recomenda e remove todos os sete tipos de mídia',async t=>{
+  const works=['filme','serie','anime','livro','jogo','musica','album'].map((kind,i)=>({...work(i+4,kind,'',''),kind}));
   const x=await setup('biblioteca',works);t.after(()=>x.dom.window.close());
-  for(const w of works){assert.ok(x.$('[data-recommend="'+w.id+'"]'));x.$('[data-recommend="'+w.id+'"]').click();await until(()=>x.$('[data-recommend="'+w.id+'"]').getAttribute('aria-pressed')==='true');x.$('[data-work="'+w.id+'"]').click();assert.ok(x.$('#recommend-work'));assert.match(x.$('#recommend-work').textContent,/Recomendado/);x.$('#close-modal').click();}
+  for(const w of works){assert.ok(x.$('[data-recommend="'+w.id+'"]'));x.$('[data-recommend="'+w.id+'"]').click();await until(()=>x.$('[data-recommend="'+w.id+'"]').getAttribute('aria-pressed')==='true');x.$('[data-work="'+w.id+'"]').click();assert.ok(x.$('#recommend-work'));assert.match(x.$('#recommend-work').textContent,/Recomendado/);x.$('#recommend-work').click();await until(()=>x.$('[data-recommend="'+w.id+'"]').getAttribute('aria-pressed')==='false');assert.match(x.$('#recommend-work').textContent,/Recomendar/);x.$('#close-modal').click();}
+});
+
+test('Intencine aparece na biblioteca e login, e somente música e álbum recebem Beta',async t=>{
+  const x=await setup();t.after(()=>x.dom.window.close());
+  assert.match(x.win.document.title,/Intencine/);assert.match(x.$('.brand').textContent,/Intencine/);assert.match(x.$('footer').textContent,/INTENCINE/);
+  for(const kind of ['musica','album'])assert.equal(x.$('[data-kind="'+kind+'"] .beta-badge').textContent,'Beta');
+  assert.equal(x.$('[data-kind="serie"] .beta-badge'),null);
+  x.$('#add-work').click();assert.match(x.$('[name=kind] option[value=musica]').textContent,/Beta/);assert.match(x.$('[name=kind] option[value=album]').textContent,/Beta/);
+  x.$('#manual-work').click();assert.match(x.$('#f-kind option[value=musica]').textContent,/Beta/);assert.match(x.$('#f-kind option[value=album]').textContent,/Beta/);
+  x.$('#logout').click();await until(()=>x.$('#login-form'));assert.match(x.$('.login-card .brand').textContent,/Intencine/);
 });
 
 test('visitante vê somente login e não carrega a biblioteca',async t=>{

@@ -1,27 +1,27 @@
 manifestVersion: 1
 id: filmik-biblioteca
-name: Filmik
+name: Intencine
 tagline: Seu diário de filmes, livros, jogos e música
 icon: https://raw.githubusercontent.com/Hnnrik/filmik/main/filmik-biblioteca/icon.svg
 category: media
-version: "0.7.1"
+version: "0.8.0"
 port: 3080
 description: >-
   Biblioteca pessoal de filmes, séries, animes, livros, jogos, músicas e álbuns.
   Capas, listas, sessões, resenhas, estrelas de 0 a 5 e estatísticas. Importação
   por TMDB, AniList, Open Library, IGDB e MusicBrainz com Cover Art Archive.
   Seus registros e capas ficam no seu servidor. Configure o token TMDB dentro do aplicativo.
-developer: Filmik
+developer: Intencine
 website: https://github.com/Hnnrik/filmik
-submitter: Filmik
+submitter: Intencine
 submission: https://github.com/Hnnrik/filmik
 repo: https://github.com/Hnnrik/filmik
 support: https://github.com/Hnnrik/filmik/issues
 gallery: []
 releaseNotes: >-
-  Continuidade automatica de episodios por obra e temporada em series e animes.
-  Informe ate onde assistiu; o inicio usa o episodio seguinte ao ultimo registrado.
-  Preserva intervalos ao editar sessoes e permite ajustar o inicio manualmente.
+  Novo nome Intencine. Recomendacoes em todos os tipos de midia, incluindo
+  series e animes. Musicas e albuns identificados como Beta.
+  Mantem contas, bibliotecas, listas e historico da instalacao existente.
 dependencies: []
 path: ""
 defaultUsername: ""

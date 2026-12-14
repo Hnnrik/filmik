@@ -1,10 +1,10 @@
-# Filmik
+# Intencine
 
 Aplicação pessoal de filmes, séries, animes, livros, jogos, músicas e álbuns para rodar no seu servidor, com interface em português. Compatível com Raspberry Pi 5 (ARM64). Python e SQLite, sem dependências Python externas.
 
 Para a instalação na conta **Hnnrik**, siga [INSTALAR-NO-UMBREL.md](INSTALAR-NO-UMBREL.md). A raiz deste projeto já contém a loja e o workflow manual de publicação, configurados para `Hnnrik/filmik`. Os endereços só estarão disponíveis depois de publicar o repositório e a imagem. As instruções genéricas abaixo também permitem adaptar para outras contas.
 
-**Versão 0.7.1:** para atualizar uma instalação existente, siga [ATUALIZAR-0.7.0.md](ATUALIZAR-0.7.0.md). Esta versão preenche automaticamente o início dos episódios em novas sessões de séries e animes, mantendo login, bibliotecas individuais e recomendações. Configure as fontes seguindo [CONFIGURAR-APIS.md](CONFIGURAR-APIS.md).
+**Versão 0.8.0:** o aplicativo agora se chama Intencine, com recomendações nos sete tipos de mídia e indicação Beta em músicas e álbuns. Siga [ATUALIZAR-0.8.0.md](ATUALIZAR-0.8.0.md). Configure as fontes seguindo [CONFIGURAR-APIS.md](CONFIGURAR-APIS.md).
 
 ## O que está implementado
 
@@ -36,10 +36,10 @@ Abra http://127.0.0.1:3080. Na primeira abertura, leia `data/setup-code.txt` e u
 
 ## Instalar no Raspberry com Docker
 
-Este caminho permite usar o Filmik antes de publicar uma loja comunitária. Não cria um ícone no Umbrel. A porta 3080 deve estar livre.
+Este caminho permite usar o Intencine antes de publicar uma loja comunitária. Não cria um ícone no Umbrel. A porta 3080 deve estar livre.
 
 1. Copie a pasta do projeto para o Raspberry, por exemplo por SCP/SFTP. Não copie `.env` ou dados de outras instalações inadvertidamente. Habilite o acesso SSH conforme as instruções da sua versão do Umbrel.
-2. No terminal do Raspberry, entre na pasta do Filmik.
+2. No terminal do Raspberry, entre na pasta do Intencine.
 3. Inicie o aplicativo:
 
 ```sh
@@ -67,15 +67,15 @@ A integração segue o [modelo oficial de loja comunitária](https://github.com/
 2. Publique uma imagem Docker com suporte ARM64 no seu registry. Em um computador com Docker Buildx, autentique-se no registry e execute, substituindo `SEU_USUARIO` pelo usuário real em minúsculas:
 
 ```sh
-docker buildx build --platform linux/arm64,linux/amd64 -t ghcr.io/SEU_USUARIO/filmik:0.7.1 --push .
+docker buildx build --platform linux/arm64,linux/amd64 -t ghcr.io/SEU_USUARIO/filmik:0.8.0 --push .
 ```
 
-Alternativamente, no próprio Raspberry, `docker build -t ghcr.io/SEU_USUARIO/filmik:0.7.1 .` e `docker push ghcr.io/SEU_USUARIO/filmik:0.7.1` publicam uma imagem ARM64. A imagem deve ficar pública para o Umbrel baixá-la sem credenciais adicionais. Tokens do registry ficam no login Docker, nunca no código ou nos arquivos da loja.
+Alternativamente, no próprio Raspberry, `docker build -t ghcr.io/SEU_USUARIO/filmik:0.8.0 .` e `docker push ghcr.io/SEU_USUARIO/filmik:0.8.0` publicam uma imagem ARM64. A imagem deve ficar pública para o Umbrel baixá-la sem credenciais adicionais. Tokens do registry ficam no login Docker, nunca no código ou nos arquivos da loja.
 
 3. Gere a loja, substituindo os exemplos pelos endereços reais:
 
 ```sh
-python prepare_umbrel.py --repo https://github.com/SEU_USUARIO/filmik-apps --image ghcr.io/SEU_USUARIO/filmik:0.7.1
+python prepare_umbrel.py --repo https://github.com/SEU_USUARIO/filmik-apps --image ghcr.io/SEU_USUARIO/filmik:0.8.0
 ```
 
 4. Publique **o conteúdo** de `umbrel-store/` na raiz da branch `main` do repositório da loja. Sua estrutura será:
@@ -88,7 +88,7 @@ filmik-biblioteca/
   icon.svg
 ```
 
-5. Na App Store do Umbrel, adicione a URL do repositório como loja comunitária e instale Filmik. Consulte o [suporte de lojas comunitárias](https://umbrel.com/support/apps/adding-a-community-app-store) para os menus da sua versão.
+5. Na App Store do Umbrel, adicione a URL do repositório como loja comunitária e instale Intencine. Consulte o [suporte de lojas comunitárias](https://umbrel.com/support/apps/adding-a-community-app-store) para os menus da sua versão.
 6. Abra o aplicativo pelo ícone. Siga [ATUALIZAR-0.7.0.md](ATUALIZAR-0.7.0.md) para obter o código de configuração e criar seu administrador. Depois, configure as APIs e crie as contas dos amigos em Usuários.
 
 O pacote usa `app_proxy` para integrar a autenticação do Umbrel e monta `${APP_DATA_DIR}/data` em `/data`. Não publica a porta do serviço diretamente. Se necessário, ajuste as permissões da pasta de dados para UID/GID 1000 pelo terminal do servidor. A integração precisa de validação na versão exata do umbrelOS; ela ainda não foi instalada em um Raspberry neste ambiente.
@@ -99,7 +99,7 @@ Se já estiver usando a instalação Docker independente, exporte um backup e pa
 
 O TMDB requer **API Read Access Token**, disponível em https://www.themoviedb.org/settings/api. Salve-o em Configurações. Também pode usar a variável de ambiente `TMDB_TOKEN`, com prioridade sobre o valor salvo. O cadastro manual e as consultas públicas de animes não exigem token. As APIs podem impor limites ou ficar indisponíveis; isso não impede o acesso às obras e capas já salvas.
 
-As resenhas são texto simples. Não há sincronização de contas AniList/Trakt, compartilhamento de bibliotecas entre contas ou streaming de filmes. O Filmik registra o que você assiste.
+As resenhas são texto simples. Não há sincronização de contas AniList/Trakt, compartilhamento de bibliotecas entre contas ou streaming de filmes. O Intencine registra o que você assiste.
 
 This product uses the TMDB API but is not endorsed or certified by TMDB. Metadados e imagens pertencem às respectivas fontes e titulares. Revise as regras de atribuição do TMDB antes de distribuir o aplicativo publicamente, incluindo o uso do logotipo aprovado.
 

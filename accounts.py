@@ -1,4 +1,4 @@
-"""Contas, senhas e sessões do Filmik. Bibliotecas isoladas por diretório."""
+"""Contas, senhas e sessões do Intencine. Bibliotecas isoladas por diretório."""
 import hashlib
 import hmac
 import os

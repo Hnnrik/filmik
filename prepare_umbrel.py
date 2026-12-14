@@ -11,11 +11,11 @@ def prepare(repo, image, output):
     if not re.fullmatch(r'[a-z0-9][a-z0-9./_-]+:[A-Za-z0-9_.-]+(?:@sha256:[a-f0-9]{64})?', image):
         raise ValueError('Informe a imagem com versão, por exemplo ghcr.io/usuario/filmik:0.1.0.')
     image_tag = image.split('@')[0].rsplit(':', 1)[1]
-    version = image_tag if re.fullmatch(r'\d+\.\d+\.\d+', image_tag) else '0.7.1'
+    version = image_tag if re.fullmatch(r'\d+\.\d+\.\d+', image_tag) else '0.8.0'
     output.mkdir(parents=True, exist_ok=True)
     app=output/'filmik-biblioteca'
     app.mkdir(exist_ok=True)
-    (output/'umbrel-app-store.yml').write_text('id: filmik\nname: Filmik\n', encoding='utf-8')
+    (output/'umbrel-app-store.yml').write_text('id: filmik\nname: Intencine\n', encoding='utf-8')
     (app/'docker-compose.yml').write_text(f'''services:
   app_proxy:
     environment:
@@ -35,7 +35,7 @@ def prepare(repo, image, output):
 ''', encoding='utf-8')
     (app/'umbrel-app.yml').write_text(f'''manifestVersion: 1
 id: filmik-biblioteca
-name: Filmik
+name: Intencine
 tagline: Seu diário de filmes, livros, jogos e música
 icon: {repo.replace('github.com', 'raw.githubusercontent.com')}/main/filmik-biblioteca/icon.svg
 category: media
@@ -46,24 +46,24 @@ description: >-
   Sessões, resenhas, estrelas e listas. Fontes: TMDB, AniList, Open Library,
   IGDB, MusicBrainz e Cover Art Archive.
   Seus registros e capas ficam no seu servidor. Configure o token TMDB dentro do aplicativo.
-developer: Filmik
+developer: Intencine
 website: {repo}
-submitter: Filmik
+submitter: Intencine
 submission: {repo}
 repo: {repo}
 support: {repo}/issues
 gallery: []
 releaseNotes: >-
-  Continuidade automatica de episodios por obra e temporada em series e animes.
-  Informe ate onde assistiu; o inicio usa o episodio seguinte ao ultimo registrado.
-  Preserva intervalos ao editar sessoes e permite ajustar o inicio manualmente.
+  Novo nome Intencine. Recomendacoes em todos os tipos de midia, incluindo
+  series e animes. Musicas e albuns identificados como Beta.
+  Mantem contas, bibliotecas, listas e historico da instalacao existente.
 dependencies: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
 ''', encoding='utf-8')
     shutil.copyfile(Path(__file__).parent/'static'/'icon.svg', app/'icon.svg')
-    (output/'README.md').write_text('Loja comunitária Filmik. Adicione a URL deste repositório no Umbrel.\nA imagem Docker precisa estar publicada e ter suporte a linux/arm64.\n',encoding='utf-8')
+    (output/'README.md').write_text('Loja comunitária Intencine. Adicione a URL deste repositório no Umbrel.\nA imagem Docker precisa estar publicada e ter suporte a linux/arm64.\n',encoding='utf-8')
 
 
 if __name__=='__main__':

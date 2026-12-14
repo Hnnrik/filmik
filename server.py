@@ -1,4 +1,4 @@
-"""Filmik: biblioteca pessoal. Python 3.12+, sem dependências externas."""
+"""Intencine: biblioteca pessoal. Python 3.12+, sem dependências externas."""
 import base64
 from contextlib import contextmanager, closing
 import datetime as dt
@@ -274,7 +274,7 @@ def state(db):
 
 def fetch_json(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Filmik/0.7.1', 'Content-Type': 'application/json', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.8.0', 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -369,7 +369,7 @@ def remote_cover(url):
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'Filmik/0.7.1', 'Accept': 'image/jpeg,image/png,image/webp'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.8.0', 'Accept': 'image/jpeg,image/png,image/webp'})
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):
@@ -626,7 +626,7 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.reply({'cover': cover})
                 if path == '/api/restore' and self.command == 'POST':
                     if raw.get('version') != 1 or not isinstance(raw.get('works'), list) or not isinstance(raw.get('sessions'), list):
-                        raise ValueError('Backup Filmik inválido.')
+                        raise ValueError('Backup Intencine inválido.')
                     catalogs = {kind: raw.get(field, []) for kind, field in (('category', 'categories'), ('list', 'lists'))}
                     for names in catalogs.values():
                         if not isinstance(names, list) or len(names) > 10000:
@@ -767,5 +767,5 @@ if __name__ == '__main__':
     init_db()
     host = os.environ.get('FILMIK_HOST', '127.0.0.1')
     port = int(os.environ.get('PORT', '3080'))
-    print(f'Filmik disponível em http://{host}:{port}', flush=True)
+    print(f'Intencine disponível em http://{host}:{port}', flush=True)
     ThreadingHTTPServer((host, port), Handler).serve_forever()
