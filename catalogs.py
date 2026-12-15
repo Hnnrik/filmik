@@ -10,7 +10,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
-USER_AGENT = 'Intencine/0.13.0 (https://github.com/Hnnrik/filmik)'
+USER_AGENT = 'Intencine/0.14.0 (https://github.com/Hnnrik/filmik)'
 _locks = {name: threading.Lock() for name in ('openlibrary', 'musicbrainz', 'igdb')}
 _last = {}
 _tokens = {}

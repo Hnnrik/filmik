@@ -1,20 +1,46 @@
 'use strict';
-let connectionTimer=null,connectionUnread=0,connectionPolling=false;
+let connectionTimer=null,connectionUnread=0,connectionPolling=false,mediaReviewPending=0;
 function formattedProfileCode(value){return String(value||'').replace(/^(.{4})(.{4})$/,'$1-$2');}
 function paintConnectionBadge(count){
   connectionUnread=Number(count)||0;const badge=$('#connections-badge');
   badge.textContent=connectionUnread>99?'99+':String(connectionUnread);badge.hidden=!connectionUnread;
 }
-function stopConnectionNotifications(){clearInterval(connectionTimer);connectionTimer=null;paintConnectionBadge(0);}
+function paintMediaReviewBadge(count){const badge=$('#media-review-badge');mediaReviewPending=Number(count)||0;if(badge){badge.textContent=mediaReviewPending>99?'99+':String(mediaReviewPending);badge.hidden=!mediaReviewPending;}}
+function stopConnectionNotifications(){clearInterval(connectionTimer);connectionTimer=null;paintConnectionBadge(0);paintMediaReviewBadge(0);}
 async function refreshConnectionNotifications(){
   if(!currentUser||connectionPolling)return;connectionPolling=true;
-  try{const result=await api('connections/summary');const changed=connectionUnread!==result.unread_count;paintConnectionBadge(result.unread_count);if(changed&&$('#connections-overview'))await loadConnectionsPanels();}catch{}finally{connectionPolling=false;}
+  try{const result=await api('connections/summary');const changed=connectionUnread!==result.unread_count;paintConnectionBadge(result.unread_count);if(changed&&$('#connections-overview'))await loadConnectionsPanels();if(currentUser?.role==='admin'){const media=await api('admin/media/summary');const mediaChanged=mediaReviewPending!==media.pending_count;paintMediaReviewBadge(media.pending_count);if(mediaChanged&&$('#media-review-queue'))await loadMediaReviewQueue();}}catch{}finally{connectionPolling=false;}
 }
 function startConnectionNotifications(){
   stopConnectionNotifications();refreshConnectionNotifications();
   connectionTimer=setInterval(()=>{if(!document.hidden)refreshConnectionNotifications();},30000);
 }
 function connectionPerson(person){return `<div><strong>${esc(person.display_name)}</strong><p class="subtle profile-code-small">${esc(formattedProfileCode(person.profile_code))}</p></div>`;}
+async function loadMediaReviewQueue(){
+  const host=$('#media-review-queue');if(!host)return;
+  const status=$('#media-review-status').value;
+  const queue=await api('admin/media?status='+status);if(!host.isConnected)return;
+  paintMediaReviewBadge(queue.pending_count);
+  host.innerHTML=queue.items.length?queue.items.map((item,index)=>`<article class="connection-row"><div><strong>${esc(item.title)}</strong><p>${esc(kinds[item.kind]||item.kind)} · ${item.year||'Ano não informado'}</p><p class="subtle">${esc(item.owner.display_name)} · ${esc(formattedProfileCode(item.owner.profile_code))} · ${esc(new Date(item.created_at*1000).toLocaleString('pt-BR'))}</p><span class="pill">${item.reviewed_at!=null?'Revisado':'Novo cadastro'}</span></div><button type="button" class="primary" data-review-media="${index}">Revisar cadastro</button></article>`).join(''):'<p class="subtle">Nenhum cadastro aguardando revisão neste filtro.</p>';
+  $$('[data-review-media]',host).forEach(button=>button.onclick=()=>openMediaReview(queue.items[Number(button.dataset.reviewMedia)]).catch(error=>toast(error.message)));
+}
+async function renderMediaReviews(){
+  if(currentUser?.role!=='admin'){renderPersonalSettings();return;}
+  $('#page').innerHTML=heading('Cadastros de mídias','Novas obras cadastradas por outros usuários. Complete os dados da ficha e conclua a revisão.','<button id="reload-media-reviews" type="button" class="secondary">Atualizar</button>')+'<div class="toolbar"><select id="media-review-status" aria-label="Filtrar revisão dos cadastros"><option value="pending">Aguardando revisão</option><option value="all">Todos, incluindo revisados</option></select></div><section class="settings-panel"><p class="subtle">Até 200 cadastros mais recentes. A revisão altera somente os dados da obra na biblioteca de quem a cadastrou.</p><div id="media-review-queue" aria-live="polite">Carregando cadastros…</div></section>';
+  const load=()=>loadMediaReviewQueue().catch(error=>toast(error.message));$('#reload-media-reviews').onclick=load;$('#media-review-status').onchange=load;await load();
+}
+async function openMediaReview(item){
+  const path='admin/media/'+encodeURIComponent(item.owner.profile_code)+'/'+item.id;
+  const result=await api(path);if(!currentUser||currentUser.role!=='admin')return;
+  const work=result.work;
+  showModal('Revisar cadastro de '+result.owner.display_name,`<p class="notice">Você está revisando os dados desta obra na biblioteca de ${esc(result.owner.display_name)}. Sessões, comentários, notas e listas são preservados.</p><form id="admin-media-form"><div class="form-grid">${field('Título *','title',work.title,'text','required maxlength="1000"')}<div><label for="f-kind">Tipo</label><select id="f-kind" name="kind">${Object.entries(kinds).map(([key,label])=>`<option value="${key}" ${key===work.kind?'selected':''}>${esc(label)}</option>`).join('')}</select>${result.kind_locked?'<p class="subtle">O tipo está fixo porque a obra já tem sessões.</p>':''}</div>${field('Ano','year',work.year??'','number','min="1" max="2200"')}${field('Total de episódios','total_episodes',work.total_episodes||0,'number','min="0" max="100000"')}${field('Duração em minutos','runtime',work.runtime||0,'number','min="0" max="10000"')}${field('Gêneros separados por vírgula','genres',work.genres||'','text','maxlength="1000"')}<div class="full"><label for="f-synopsis">Sinopse</label><textarea id="f-synopsis" name="synopsis" maxlength="50000">${esc(work.synopsis||'')}</textarea></div>${field('Fonte do catálogo (opcional)','source',work.source||'','text','maxlength="1000"')}${field('ID na fonte (opcional)','source_id',work.source_id||'','text','maxlength="1000"')}<div class="full">${work.cover?`<img class="entry-cover" src="${esc(work.cover)}" alt="Capa atual">`:''}<label for="review-cover-file">Adicionar ou substituir capa · JPG, PNG ou WebP, até 5 MB</label><input id="review-cover-file" type="file" accept="image/jpeg,image/png,image/webp"></div></div><div class="actions"><button type="submit" class="primary">Salvar e concluir revisão</button></div><p class="form-message" role="alert"></p></form>`);
+  mountWorkFields(work);$('#f-kind').disabled=result.kind_locked;
+  $('#admin-media-form').onsubmit=e=>{e.preventDefault();const form=e.target;submit(form,async()=>{
+    const body={revision:result.revision,metadata:Object.fromEntries(new FormData(form))};const file=$('#review-cover-file').files[0];
+    if(file){if(file.size>5*1024*1024)throw new Error('A capa deve ter no máximo 5 MB.');body.cover_data=await fileBase64(file);}
+    await api(path,'PUT',body);closeModal();await loadMediaReviewQueue();await refreshConnectionNotifications();toast('Ficha atualizada na biblioteca do usuário. Revisão concluída.');
+  });};
+}
 function sharedSessionComment(session){
   const badge=session.contains_spoiler?'<span class="pill">Contém spoiler</span>':'';
   if(session.spoiler_hidden)return `<div class="shared-session-comment">${badge}<div class="spoiler-warning"><p>Comentário oculto: você ainda não registrou a conclusão desta obra ou não chegou ao episódio desta sessão.</p><button type="button" class="secondary" data-reveal-spoiler="${session.id}">Ver comentário com spoiler</button></div></div>`;
@@ -85,6 +111,7 @@ async function renderConnections(){
 function updateShell(){
   document.body.classList.remove('auth-screen');
   $('#users-nav').hidden=currentUser?.role!=='admin';
+  $('#media-reviews-nav').hidden=currentUser?.role!=='admin';
   let controls=$('#account-controls');if(!controls){controls=document.createElement('div');controls.id='account-controls';controls.className='account-controls';$('.topbar').append(controls);}
   controls.innerHTML=`<a href="#configuracoes" class="subtle">${esc(currentUser.display_name)} · ${currentUser.role==='admin'?'Administrador':'Usuário'}</a><button id="logout" class="secondary">Sair</button>`;
   startConnectionNotifications();

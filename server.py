@@ -18,6 +18,7 @@ from http.cookies import SimpleCookie, CookieError
 import accounts
 import connections
 import spoilers
+import media_admin
 import catalogs
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -92,6 +93,7 @@ def init_db():
           name TEXT NOT NULL, name_key TEXT NOT NULL,
           PRIMARY KEY(kind, name_key));
         ''')
+        media_admin.init_schema(db)
         session_columns = {r['name'] for r in db.execute('PRAGMA table_info(sessions)')}
         for name, definition in {'unit_start': 'INTEGER', 'unit_end': 'INTEGER', 'duration_minutes': 'REAL', 'contains_spoiler': 'INTEGER NOT NULL DEFAULT 0'}.items():
             if name not in session_columns:
@@ -330,7 +332,7 @@ def shared_profile(target, cover_name=None, viewer_id=None, viewer_library=None,
 
 def fetch_json(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.13.0', 'Content-Type': 'application/json', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.14.0', 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -392,7 +394,7 @@ def catalog_details(db, kind, source_id):
             'total_episodes': m.get('number_of_episodes') or 0}
 
 
-def save_cover(data):
+def save_cover(data, library=None):
     if len(data) > 5 * 1024 * 1024:
         raise ValueError('A capa deve ter no máximo 5 MB.')
     if data.startswith(b'\xff\xd8\xff'):
@@ -404,7 +406,7 @@ def save_cover(data):
     else:
         raise ValueError('Use uma imagem JPG, PNG ou WebP.')
     name = hashlib.sha256(data).hexdigest() + '.' + ext
-    (data_dir() / 'covers' / name).write_bytes(data)
+    ((library if library is not None else data_dir()) / 'covers' / name).write_bytes(data)
     return '/covers/' + name
 
 
@@ -425,7 +427,7 @@ def remote_cover(url):
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.13.0', 'Accept': 'image/jpeg,image/png,image/webp'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.14.0', 'Accept': 'image/jpeg,image/png,image/webp'})
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):
@@ -509,9 +511,24 @@ class Handler(SimpleHTTPRequestHandler):
             return super().do_GET()
         if path == '/api/auth/me':
             return self.reply(accounts.status(DATA, self.session_token()))
-        if not self.authorized(admin=path in ('/api/settings', '/api/users')):
+        if not self.authorized(admin=path in ('/api/settings', '/api/users') or path.startswith('/api/admin/')):
             return
         try:
+            if path in ('/api/admin/media','/api/admin/media/summary'):
+                params=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                queue=media_admin.queue(DATA,self.user['id'],params.get('status',['pending'])[0]=='all')
+                return self.reply({'pending_count':queue['pending_count']} if path.endswith('/summary') else queue)
+            admin_media_match=re.fullmatch(r'/api/admin/media/([^/]+)/(\d{1,18})(/cover)?',path)
+            if admin_media_match:
+                if admin_media_match[3]:
+                    cover=media_admin.cover_file(DATA,self.user['id'],admin_media_match[1],int(admin_media_match[2]))
+                    body=cover.read_bytes()
+                    self.send_response(200)
+                    self.send_header('Content-Type',{'.jpg':'image/jpeg','.png':'image/png','.webp':'image/webp'}[cover.suffix])
+                    self.send_header('Content-Length',str(len(body)))
+                    self.end_headers();self.wfile.write(body)
+                    return
+                return self.reply(media_admin.detail(DATA,self.user['id'],admin_media_match[1],int(admin_media_match[2])))
             if path == '/api/connections':
                 return self.reply(connections.state(DATA, self.user['id']))
             if path == '/api/connections/summary':
@@ -574,6 +591,8 @@ class Handler(SimpleHTTPRequestHandler):
                 self.wfile.write(body)
                 return
             return self.reply({'error': 'Endereço não encontrado.'}, 404)
+        except media_admin.NotFound as error:
+            self.reply({'error':str(error)},404)
         except connections.Forbidden as error:
             self.reply({'error': str(error)}, 403)
         except PermissionError as error:
@@ -606,8 +625,11 @@ class Handler(SimpleHTTPRequestHandler):
                 if length > 8192 or self.command != 'POST':
                     return self.reply({'error': 'Solicitação inválida.'}, 400)
                 return self.auth_action(path, raw)
-            if not self.authorized(admin=path == '/api/settings' or path.startswith('/api/users')):
+            if not self.authorized(admin=path == '/api/settings' or path.startswith('/api/users') or path.startswith('/api/admin/')):
                 return
+            admin_media_match=re.fullmatch(r'/api/admin/media/([^/]+)/(\d{1,18})',path)
+            if admin_media_match and self.command=='PUT':
+                return self.reply(media_admin.update(DATA,self.user['id'],admin_media_match[1],int(admin_media_match[2]),raw,clean_work,register_tags,save_cover))
             reveal_match=re.fullmatch(r'/api/profiles/([^/]+)/sessions/(\d{1,18})/reveal',path)
             if reveal_match and self.command=='POST':
                 target=connections.view_target(DATA,self.user['id'],reveal_match[1])
@@ -822,6 +844,8 @@ class Handler(SimpleHTTPRequestHandler):
                         return self.reply({'error': 'Registro não encontrado.'}, 404)
                 else:
                     record_id = db.execute(f"INSERT INTO {table} ({','.join(values)}) VALUES ({','.join('?' for _ in values)})", list(values.values())).lastrowid
+                    if table=='works':
+                        media_admin.created(db,record_id)
                 if table == 'sessions':
                     sync_status(db, values['work_id'])
                     if old_session and old_session['work_id'] != values['work_id']:
@@ -830,6 +854,10 @@ class Handler(SimpleHTTPRequestHandler):
                     db.execute("UPDATE works SET base_status=COALESCE(base_status, 'quero-assistir') WHERE id=?", (record_id,))
                 db.commit()
                 return self.reply({'id': int(record_id)})
+        except media_admin.NotFound as error:
+            self.reply({'error':str(error)},404)
+        except media_admin.Conflict as error:
+            self.reply({'error':str(error)},409)
         except connections.Forbidden as error:
             self.reply({'error': str(error)}, 403)
         except sqlite3.IntegrityError:

@@ -21,6 +21,7 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
   let user=authOptions.anonymous?null:{id:1,username:'admin',display_name:'Administrador',role:authOptions.role||'admin',active:1,profile_code:'ABCDEFGH'};
   const social={profile:{display_name:'Administrador',profile_code:'ABCDEFGH'},incoming:[],outgoing:[],friends:[],following:[],followers:[],notifications:[],unread_count:0,...authOptions.connections};
   const foundProfile=authOptions.profile||{display_name:'Amigo',profile_code:'JKLMNPQR'};
+  const mediaReviews=structuredClone(authOptions.mediaReviews||[]);
   const settings={};
   const requests=[];
   win.fetch=async(url,options={})=>{
@@ -30,6 +31,13 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
     else if(url==='/api/auth/login'||url==='/api/auth/setup'){user={id:1,username:body.username,display_name:body.username,role:authOptions.role||'admin',active:1,profile_code:'ABCDEFGH'};result={user};}
     else if(url==='/api/auth/logout'){user=null;result={ok:true};}
     else if(url==='/api/users')result=[];
+    else if(url==='/api/admin/media/summary')result={pending_count:mediaReviews.filter(item=>item.reviewed_at==null).length};
+    else if(url.startsWith('/api/admin/media?'))result={pending_count:mediaReviews.filter(item=>item.reviewed_at==null).length,items:mediaReviews.filter(item=>url.endsWith('all')||item.reviewed_at==null)};
+    else if(url.startsWith('/api/admin/media/')){
+      const item=mediaReviews.find(item=>url.endsWith('/'+item.id));
+      if(body){item.reviewed_at=1700000001;Object.assign(item.work,body.metadata);result={ok:true};}
+      else result={owner:item.owner,work:item.work,revision:'revision-inicial',kind_locked:true,reviewed:item.reviewed_at!=null};
+    }
     else if(url==='/api/connections/summary')result={unread_count:social.unread_count};
     else if(url==='/api/connections')result=structuredClone(social);
     else if(url.startsWith('/api/profiles?code='))result={profile:foundProfile,relationship:authOptions.relationship||'none'};
@@ -81,6 +89,22 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
   const submit=s=>$(s).dispatchEvent(new win.Event('submit',{bubbles:true,cancelable:true}));
   return {dom,win,state,requests,$,input,submit};
 }
+
+test('admin recebe aviso de novo cadastro e completa a ficha na biblioteca do autor',async t=>{
+  const item={id:17,title:'Cadastro incompleto',kind:'livro',year:null,created_at:1700000000,reviewed_at:null,owner:{display_name:'Autor',profile_code:'JKLMNPQR'},work:{...work(17,'Cadastro incompleto','',''),kind:'livro',year:null,creator:'',synopsis:'',source:'',source_id:''}};
+  const x=await setup('cadastros',[],{mediaReviews:[item]});t.after(()=>x.dom.window.close());await until(()=>x.$('[data-review-media]'));
+  assert.equal(x.$('#media-reviews-nav').hidden,false);assert.equal(x.$('#media-review-badge').textContent,'1');assert.equal(x.$('#media-review-badge').hidden,false);
+  x.$('[data-review-media]').click();await until(()=>x.$('#admin-media-form'));
+  assert.equal(x.$('#f-kind').disabled,true);assert.equal(x.$('#admin-media-form [name=status]'),null);assert.equal(x.$('#admin-media-form [name=lists]'),null);assert.equal(x.$('#admin-media-form [name=rating]'),null);assert.equal(x.$('#admin-media-form [name=comment]'),null);
+  x.input('#f-year','2021');x.input('#f-creator','Nome do autor');x.input('#f-synopsis','Sinopse adicionada');x.submit('#admin-media-form');await until(()=>!x.$('#modal').open);
+  const saved=x.requests.find(request=>request.url==='/api/admin/media/JKLMNPQR/17'&&request.method==='PUT');assert.equal(saved.body.revision,'revision-inicial');assert.equal(saved.body.metadata.creator,'Nome do autor');assert.equal(saved.body.metadata.year,'2021');assert.ok(!('status' in saved.body.metadata));
+  await until(()=>x.$('#media-review-badge').hidden);assert.ok(!x.requests.some(request=>request.url==='/api/works/17'));assert.equal(x.state.works[0].title,'Filme de ação');
+  x.$('#media-review-status').value='all';x.$('#media-review-status').dispatchEvent(new x.win.Event('change'));await until(()=>x.$('[data-review-media]'));assert.match(x.$('#media-review-queue').textContent,/Revisado/);
+});
+
+test('usuário padrão não vê Cadastros nem consulta a API administrativa ao forçar a rota',async t=>{
+  const x=await setup('cadastros',[],{role:'user'});t.after(()=>x.dom.window.close());assert.equal(x.$('#media-reviews-nav').hidden,true);assert.ok(x.$('#password-form'));assert.ok(!x.requests.some(request=>request.url.startsWith('/api/admin/')));
+});
 
 test('sessão permite marcar spoiler, exibe o aviso no diário e mantém a marcação na edição',async t=>{
   const x=await setup();t.after(()=>x.dom.window.close());x.$('[data-work="1"]').click();x.$('#log-work').click();
