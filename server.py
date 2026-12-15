@@ -30,6 +30,7 @@ EXTRA_COLUMNS = {'creator': 'TEXT DEFAULT ""', 'publisher': 'TEXT DEFAULT ""', '
                  'edition': 'TEXT DEFAULT ""', 'platform': 'TEXT DEFAULT ""', 'album_title': 'TEXT DEFAULT ""',
                  'total_pages': 'INTEGER DEFAULT 0', 'total_tracks': 'INTEGER DEFAULT 0', 'duration_seconds': 'INTEGER DEFAULT 0', 'tracklist': 'TEXT DEFAULT ""'}
 FIELDS += tuple(EXTRA_COLUMNS)
+PUBLIC_FILES = frozenset(('/', '/index.html', '/style.css', '/fonts.css', '/app.js', '/auth.js', '/icon.svg', '/pwa.js', '/sw.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/icon-maskable-512.png', '/icons/apple-touch-icon.png'))
 
 
 _library = ContextVar('filmik_library', default=None)
@@ -274,7 +275,7 @@ def state(db):
 
 def fetch_json(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.8.2', 'Content-Type': 'application/json', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.9.0', 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -369,7 +370,7 @@ def remote_cover(url):
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.8.2', 'Accept': 'image/jpeg,image/png,image/webp'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.9.0', 'Accept': 'image/jpeg,image/png,image/webp'})
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):
@@ -394,6 +395,8 @@ def _source_cover(db, work):
 
 
 class Handler(SimpleHTTPRequestHandler):
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, '.webmanifest': 'application/manifest+json'}
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT / 'static'), **kwargs)
 
@@ -403,7 +406,7 @@ class Handler(SimpleHTTPRequestHandler):
             self._cookie = None
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'same-origin')
-        self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https://image.tmdb.org https://s4.anilist.co https://covers.openlibrary.org https://images.igdb.com https://coverartarchive.org https://archive.org https://*.archive.org; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'")
+        self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https://image.tmdb.org https://s4.anilist.co https://covers.openlibrary.org https://images.igdb.com https://coverartarchive.org https://archive.org https://*.archive.org; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'self'; base-uri 'none'")
         self.send_header('Cache-Control', 'no-store')
         super().end_headers()
 
@@ -447,7 +450,7 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path == '/healthz':
             return self.reply({'ok': True})
         path = urllib.parse.urlsplit(self.path).path
-        if path in ('/', '/index.html', '/style.css', '/fonts.css', '/app.js', '/auth.js', '/icon.svg'):
+        if path in PUBLIC_FILES:
             return super().do_GET()
         if path == '/api/auth/me':
             return self.reply(accounts.status(DATA, self.session_token()))
@@ -502,7 +505,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_HEAD(self):
         path = urllib.parse.urlsplit(self.path).path
-        if path in ('/', '/index.html', '/style.css', '/fonts.css', '/app.js', '/auth.js', '/icon.svg'):
+        if path in PUBLIC_FILES:
             super().do_HEAD()
         else:
             self.reply({'error': 'Método não disponível.'}, 405)

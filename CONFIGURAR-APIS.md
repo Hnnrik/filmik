@@ -1,4 +1,4 @@
-# APIs gratuitas do Intencine 0.8.2
+# APIs gratuitas do Intencine 0.9.0
 
 Somente administradores acessam as configurações das APIs. As credenciais são compartilhadas pelo servidor para permitir buscas a todas as contas; não são enviadas aos usuários padrão. Cada conta salva as obras na sua própria biblioteca.
 

@@ -11,7 +11,7 @@ def prepare(repo, image, output):
     if not re.fullmatch(r'[a-z0-9][a-z0-9./_-]+:[A-Za-z0-9_.-]+(?:@sha256:[a-f0-9]{64})?', image):
         raise ValueError('Informe a imagem com versão, por exemplo ghcr.io/usuario/filmik:0.1.0.')
     image_tag = image.split('@')[0].rsplit(':', 1)[1]
-    version = image_tag if re.fullmatch(r'\d+\.\d+\.\d+', image_tag) else '0.8.2'
+    version = image_tag if re.fullmatch(r'\d+\.\d+\.\d+', image_tag) else '0.9.0'
     output.mkdir(parents=True, exist_ok=True)
     app=output/'filmik-biblioteca'
     app.mkdir(exist_ok=True)
@@ -54,8 +54,9 @@ repo: {repo}
 support: {repo}/issues
 gallery: []
 releaseNotes: >-
-  Estatisticas da biblioteca acompanham os filtros de tipo de midia, categoria,
-  status e busca. A nota media considera apenas sessoes das obras exibidas.
+  Instalacao como PWA em celulares e computadores por HTTPS, com icones
+  e orientacoes para Android e iPhone. Mantem login e bibliotecas individuais.
+  Precisa de conexao com o servidor; sem cache offline dos dados pessoais.
 dependencies: []
 path: ""
 defaultUsername: ""

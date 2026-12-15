@@ -199,6 +199,31 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(self.request('/accounts.sqlite3',authenticated=False)[0],401)
         self.assertEqual(self.request('/setup-code.txt',authenticated=False)[0],401)
 
+    def test_pwa_assets_are_public_with_correct_types_but_library_still_requires_login(self):
+        with urllib.request.urlopen(self.url+'/manifest.webmanifest') as response:
+            self.assertEqual(response.headers.get_content_type(),'application/manifest+json')
+            manifest=json.loads(response.read())
+        self.assertEqual(manifest['name'],'Intencine')
+        self.assertEqual(manifest['display'],'standalone')
+        self.assertEqual(manifest['scope'],'/')
+        for icon in manifest['icons']+[{'src':'/icons/apple-touch-icon.png','sizes':'180x180'}]:
+            with urllib.request.urlopen(self.url+icon['src']) as response:
+                content=response.read()
+                self.assertEqual(response.headers.get_content_type(),'image/png')
+                self.assertEqual(content[:8],b'\x89PNG\r\n\x1a\n')
+                expected=int(icon['sizes'].split('x')[0])
+                self.assertEqual(int.from_bytes(content[16:20],'big'),expected)
+                self.assertEqual(int.from_bytes(content[20:24],'big'),expected)
+        for path in ('/pwa.js','/sw.js'):
+            with urllib.request.urlopen(self.url+path) as response:
+                self.assertIn('javascript',response.headers.get_content_type())
+                self.assertEqual(response.headers['Cache-Control'],'no-store')
+                self.assertIn("worker-src 'self'",response.headers['Content-Security-Policy'])
+            request=urllib.request.Request(self.url+path,method='HEAD')
+            with urllib.request.urlopen(request) as response:self.assertEqual(response.status,200)
+        self.assertEqual(self.request('/api/state',authenticated=False)[0],401)
+        self.assertEqual(self.request('/icons/../accounts.sqlite3',authenticated=False)[0],401)
+
     def test_password_hash_production_cost_and_random_salts(self):
         with patch.object(accounts,'ITERATIONS',600000):
             first=accounts.password_hash('senha-forte-de-teste')

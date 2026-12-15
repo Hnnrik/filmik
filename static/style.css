@@ -14,3 +14,5 @@
 .brand{font-size:24px}.beta-badge{display:inline-block;margin-left:6px;padding:2px 5px;border:1px solid var(--line);border-radius:5px;color:var(--green);font-size:10px;line-height:1.2;vertical-align:middle}
 
 .stats-chart-scroll{overflow-x:auto}.stats-bars{min-width:max-content}.stats-bars .bar-wrap{min-width:26px}.chart-grid>*{min-width:0}
+
+footer{gap:12px;flex-wrap:wrap}#install-app{font-size:12px;padding:7px 10px}#pwa-help{max-width:540px}#pwa-help p{margin:16px 0}

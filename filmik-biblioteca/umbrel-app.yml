@@ -4,7 +4,7 @@ name: Intencine
 tagline: Seu diário de filmes, livros, jogos e música
 icon: https://raw.githubusercontent.com/Hnnrik/filmik/main/filmik-biblioteca/icon.svg
 category: media
-version: "0.8.2"
+version: "0.9.0"
 port: 3080
 description: >-
   Biblioteca pessoal de filmes, séries, animes, livros, jogos, músicas e álbuns.
@@ -19,8 +19,9 @@ repo: https://github.com/Hnnrik/filmik
 support: https://github.com/Hnnrik/filmik/issues
 gallery: []
 releaseNotes: >-
-  Estatisticas da biblioteca acompanham os filtros de tipo de midia, categoria,
-  status e busca. A nota media considera apenas sessoes das obras exibidas.
+  Instalacao como PWA em celulares e computadores por HTTPS, com icones
+  e orientacoes para Android e iPhone. Mantem login e bibliotecas individuais.
+  Precisa de conexao com o servidor; sem cache offline dos dados pessoais.
 dependencies: []
 path: ""
 defaultUsername: ""
