@@ -47,7 +47,7 @@ def code(value):
 
 
 def profile(row):
-    return {key:row[key] for key in ('display_name','profile_code')}
+    return {**{key:row[key] for key in ('display_name','profile_code')},'avatar_url':accounts.avatar_url(row)}
 
 
 def are_friends(db, first, second):
@@ -56,14 +56,14 @@ def are_friends(db, first, second):
 
 def view_target(root, user_id, supplied):
     with accounts.connect(root) as db:
-        target=db.execute('SELECT id,display_name,profile_code,legacy_library FROM users WHERE profile_code=? AND active=1',(code(supplied),)).fetchone()
+        target=db.execute('SELECT id,display_name,profile_code,legacy_library,avatar_file FROM users WHERE profile_code=? AND active=1',(code(supplied),)).fetchone()
         if not target or (target['id']!=user_id and not are_friends(db,user_id,target['id'])):
             raise Forbidden('Este perfil só está disponível para amigos com pedido aceito.')
         return dict(target)
 
 
 def find(db, supplied):
-    row=db.execute('SELECT id,display_name,profile_code FROM users WHERE profile_code=? AND active=1', (code(supplied),)).fetchone()
+    row=db.execute('SELECT id,display_name,profile_code,avatar_file FROM users WHERE profile_code=? AND active=1', (code(supplied),)).fetchone()
     if not row:
         raise ValueError('Perfil não encontrado.')
     return row
@@ -104,13 +104,13 @@ def summary(root, user_id):
 
 def state(root, user_id):
     with accounts.connect(root) as db:
-        me=db.execute('SELECT id,display_name,profile_code FROM users WHERE id=?',(user_id,)).fetchone()
+        me=db.execute('SELECT id,display_name,profile_code,avatar_file FROM users WHERE id=?',(user_id,)).fetchone()
         def requests(column, other):
-            return [{'id':row['id'],'profile':profile(row)} for row in db.execute(f"SELECT r.id,u.display_name,u.profile_code FROM follow_requests r JOIN users u ON u.id=r.{other} WHERE r.{column}=? AND r.status='pending' AND u.active=1 ORDER BY r.created_at DESC,r.id DESC",(user_id,))]
+            return [{'id':row['id'],'profile':profile(row)} for row in db.execute(f"SELECT r.id,u.display_name,u.profile_code,u.avatar_file FROM follow_requests r JOIN users u ON u.id=r.{other} WHERE r.{column}=? AND r.status='pending' AND u.active=1 ORDER BY r.created_at DESC,r.id DESC",(user_id,))]
         def people(column, other):
-            return [profile(row) for row in db.execute(f'SELECT u.display_name,u.profile_code FROM follows f JOIN users u ON u.id=f.{other} WHERE f.{column}=? AND u.active=1 ORDER BY u.display_name,u.id',(user_id,))]
-        notes=[{'id':row['id'],'kind':row['kind'],'request_status':row['status'],'profile':profile(row),'created_at':row['created_at'],'read':row['read_at'] is not None} for row in db.execute('SELECT n.id,n.kind,n.created_at,n.read_at,u.display_name,u.profile_code,r.status FROM notifications n JOIN users u ON u.id=n.actor_id JOIN follow_requests r ON r.id=n.request_id WHERE n.user_id=? AND u.active=1 ORDER BY n.id DESC LIMIT 50',(user_id,))]
-        friends=[profile(row) for row in db.execute('SELECT DISTINCT u.id,u.display_name,u.profile_code FROM follows f JOIN users u ON (f.follower_id=? AND u.id=f.following_id) OR (f.following_id=? AND u.id=f.follower_id) WHERE u.active=1 ORDER BY u.display_name,u.id',(user_id,user_id))]
+            return [profile(row) for row in db.execute(f'SELECT u.display_name,u.profile_code,u.avatar_file FROM follows f JOIN users u ON u.id=f.{other} WHERE f.{column}=? AND u.active=1 ORDER BY u.display_name,u.id',(user_id,))]
+        notes=[{'id':row['id'],'kind':row['kind'],'request_status':row['status'],'profile':profile(row),'created_at':row['created_at'],'read':row['read_at'] is not None} for row in db.execute('SELECT n.id,n.kind,n.created_at,n.read_at,u.display_name,u.profile_code,u.avatar_file,r.status FROM notifications n JOIN users u ON u.id=n.actor_id JOIN follow_requests r ON r.id=n.request_id WHERE n.user_id=? AND u.active=1 ORDER BY n.id DESC LIMIT 50',(user_id,))]
+        friends=[profile(row) for row in db.execute('SELECT DISTINCT u.id,u.display_name,u.profile_code,u.avatar_file FROM follows f JOIN users u ON (f.follower_id=? AND u.id=f.following_id) OR (f.following_id=? AND u.id=f.follower_id) WHERE u.active=1 ORDER BY u.display_name,u.id',(user_id,user_id))]
         return {'profile':profile(me),'friends':friends,'incoming':requests('recipient_id','sender_id'),'outgoing':requests('sender_id','recipient_id'),'following':people('follower_id','following_id'),'followers':people('following_id','follower_id'),'notifications':notes,'unread_count':unread(db,user_id)}
 
 

@@ -63,7 +63,7 @@ class ConnectionTests(unittest.TestCase):
         friend=self.friend();code=friend['profile_code']
         result=self.request('/api/profiles?code='+code[:4].lower()+'-'+code[4:].lower())
         self.assertEqual(result[0],200,result)
-        self.assertEqual(set(result[1]['profile']),{'display_name','profile_code'})
+        self.assertEqual(set(result[1]['profile']),{'display_name','profile_code','avatar_url'})
         self.assertNotIn('username',json.dumps(result[1]))
         self.assertEqual(self.request('/api/profiles?code='+code[:4])[0],400)
         for route in ('/api/profiles?code='+code,'/api/connections','/api/connections/summary'):
@@ -95,7 +95,7 @@ class ConnectionTests(unittest.TestCase):
         self.assertEqual(self.request('/api/users')[0],403)
         self.cookie=admin_cookie
         state=self.state()
-        self.assertEqual(state['following'],[{'display_name':friend['display_name'],'profile_code':friend['profile_code']}])
+        self.assertEqual(state['following'],[{'display_name':friend['display_name'],'profile_code':friend['profile_code'],'avatar_url':''}])
         self.assertEqual(state['friends'],state['following'])
         self.assertEqual(self.request('/api/profiles?code='+friend['profile_code'])[1]['relationship'],'friend')
         self.assertEqual(state['unread_count'],1)

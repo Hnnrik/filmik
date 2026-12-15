@@ -19,6 +19,7 @@ import accounts
 import connections
 import spoilers
 import media_admin
+import avatars
 import catalogs
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -332,7 +333,7 @@ def shared_profile(target, cover_name=None, viewer_id=None, viewer_library=None,
 
 def fetch_json(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.14.0', 'Content-Type': 'application/json', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.15.0', 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -427,7 +428,7 @@ def remote_cover(url):
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.14.0', 'Accept': 'image/jpeg,image/png,image/webp'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.15.0', 'Accept': 'image/jpeg,image/png,image/webp'})
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):
@@ -463,7 +464,7 @@ class Handler(SimpleHTTPRequestHandler):
             self._cookie = None
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'same-origin')
-        self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data: https://image.tmdb.org https://s4.anilist.co https://covers.openlibrary.org https://images.igdb.com https://coverartarchive.org https://archive.org https://*.archive.org; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'self'; base-uri 'none'")
+        self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data: blob: https://image.tmdb.org https://s4.anilist.co https://covers.openlibrary.org https://images.igdb.com https://coverartarchive.org https://archive.org https://*.archive.org; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'self'; base-uri 'none'")
         self.send_header('Cache-Control', 'no-store')
         super().end_headers()
 
@@ -514,6 +515,13 @@ class Handler(SimpleHTTPRequestHandler):
         if not self.authorized(admin=path in ('/api/settings', '/api/users') or path.startswith('/api/admin/')):
             return
         try:
+            avatar_match=re.fullmatch(r'/api/avatars/([A-Za-z2-9]{8})',path)
+            if avatar_match:
+                photo=avatars.read(DATA,avatar_match[1])
+                if photo is None:return self.reply({'error':'Foto não encontrada.'},404)
+                body=photo.read_bytes();self.send_response(200)
+                self.send_header('Content-Type','image/png');self.send_header('Content-Length',str(len(body)))
+                self.end_headers();self.wfile.write(body);return
             if path in ('/api/admin/media','/api/admin/media/summary'):
                 params=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                 queue=media_admin.queue(DATA,self.user['id'],params.get('status',['pending'])[0]=='all')
@@ -615,6 +623,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.reply({'error': 'Solicitação inválida.'}, 403)
         try:
             length = int(self.headers.get('Content-Length', '0'))
+            if urllib.parse.urlsplit(self.path).path=='/api/account/avatar' and length>3*1024*1024:
+                return self.reply({'error':'Foto muito grande.'},413)
             if not 0 <= length <= 50 * 1024 * 1024:
                 return self.reply({'error': 'Arquivo muito grande (máximo 50 MB).'}, 413)
             raw = json.loads(self.rfile.read(length) or b'{}')
@@ -627,6 +637,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.auth_action(path, raw)
             if not self.authorized(admin=path == '/api/settings' or path.startswith('/api/users') or path.startswith('/api/admin/')):
                 return
+            if path=='/api/account/avatar' and self.command in ('POST','DELETE'):
+                return self.reply(avatars.update(DATA,self.user['id'],raw,remove=self.command=='DELETE'))
             admin_media_match=re.fullmatch(r'/api/admin/media/([^/]+)/(\d{1,18})',path)
             if admin_media_match and self.command=='PUT':
                 return self.reply(media_admin.update(DATA,self.user['id'],admin_media_match[1],int(admin_media_match[2]),raw,clean_work,register_tags,save_cover))

@@ -60,7 +60,7 @@ class SharedProfileTests(unittest.TestCase):
         for secret in ('Lista secreta','Outra lista secreta','segredo-credencial','Comentário do visitante'):
             self.assertNotIn(secret,encoded)
         self.assertEqual(set(shared),{'profile','works','sessions','recommendations'})
-        self.assertEqual(set(shared['profile']),{'display_name','profile_code'})
+        self.assertEqual(set(shared['profile']),{'display_name','profile_code','avatar_url'})
         for work in shared['works']+shared['recommendations']:
             self.assertNotIn('lists',work)
             self.assertNotIn('review',work)

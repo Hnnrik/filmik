@@ -15,7 +15,27 @@ function startConnectionNotifications(){
   stopConnectionNotifications();refreshConnectionNotifications();
   connectionTimer=setInterval(()=>{if(!document.hidden)refreshConnectionNotifications();},30000);
 }
-function connectionPerson(person){return `<div><strong>${esc(person.display_name)}</strong><p class="subtle profile-code-small">${esc(formattedProfileCode(person.profile_code))}</p></div>`;}
+function profileAvatar(person,large=false){return person.avatar_url?`<img class="profile-avatar ${large?'profile-avatar-large':''}" src="${esc(person.avatar_url)}" alt="Foto de ${esc(person.display_name)}">`:`<span class="profile-avatar avatar-placeholder ${large?'profile-avatar-large':''}" aria-label="Sem foto de perfil">${esc(Array.from(person.display_name||'?').slice(0,1).join('').toUpperCase())}</span>`;}
+function connectionPerson(person){return `<div class="profile-identity">${profileAvatar(person)}<div><strong>${esc(person.display_name)}</strong><p class="subtle profile-code-small">${esc(formattedProfileCode(person.profile_code))}</p></div></div>`;}
+async function prepareProfilePhoto(file){
+  if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>10*1024*1024)throw new Error('Escolha uma imagem JPG, PNG ou WebP de até 10 MB.');
+  const url=URL.createObjectURL(file);
+  try{
+    const image=await new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>resolve(img);img.onerror=()=>reject(new Error('Não foi possível abrir esta imagem.'));img.src=url;});
+    const canvas=document.createElement('canvas');canvas.width=canvas.height=256;
+    const size=Math.min(image.naturalWidth,image.naturalHeight);if(!size)throw new Error('Imagem inválida.');
+    canvas.getContext('2d').drawImage(image,(image.naturalWidth-size)/2,(image.naturalHeight-size)/2,size,size,0,0,256,256);
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(!blob)throw new Error('Não foi possível preparar a foto.');
+    return await fileBase64(blob);
+  }finally{URL.revokeObjectURL(url);}
+}
+function mountProfilePhoto(section){
+  const panel=document.createElement('div');panel.className='profile-photo-panel';panel.innerHTML=`<h3>Foto de perfil</h3><div class="profile-identity">${profileAvatar(currentUser,true)}<div><p>A imagem é recortada no centro e ajustada para um quadrado.</p><form id="profile-photo-form"><label for="profile-photo-file">Escolher foto · JPG, PNG ou WebP, até 10 MB</label><input id="profile-photo-file" type="file" accept="image/jpeg,image/png,image/webp" required><div class="actions"><button type="submit" class="primary">Salvar foto</button><button id="remove-profile-photo" type="button" class="secondary" ${currentUser.avatar_url?'':'disabled'}>Remover foto</button></div><p class="form-message" role="alert"></p></form></div></div>`;
+  section.append(panel);
+  const apply=result=>{currentUser=result.user;updateShell();render();toast('Foto de perfil atualizada.');};
+  $('#profile-photo-form').onsubmit=e=>{e.preventDefault();const form=e.target;submit(form,async()=>{const file=$('#profile-photo-file').files[0];if(!file)throw new Error('Selecione uma foto.');const data=await prepareProfilePhoto(file);apply(await api('account/avatar','POST',{data}));});};
+  $('#remove-profile-photo').onclick=async e=>{e.currentTarget.disabled=true;try{apply(await api('account/avatar','DELETE',{}));}catch(error){toast(error.message);if($('#remove-profile-photo'))$('#remove-profile-photo').disabled=false;}};
+}
 async function loadMediaReviewQueue(){
   const host=$('#media-review-queue');if(!host)return;
   const status=$('#media-review-status').value;
@@ -66,7 +86,7 @@ async function renderConnectionProfile(){
     if(location.hash!==hash||!currentUser)return;
     const ratings=id=>shared.sessions.filter(session=>session.work_id===id&&session.rating!=null);
     const average=id=>{const values=ratings(id);return values.length?values.reduce((sum,session)=>sum+session.rating,0)/values.length:null;};
-    host.innerHTML='<a class="text-link" href="#conexoes">← Voltar para Amigos</a>'+heading('Perfil de '+esc(shared.profile.display_name),esc(formattedProfileCode(shared.profile.profile_code)))+`<p class="subtle">Obras e comentários de sessões compartilhados com amigos. A lista disponível neste perfil é Recomendados por mim.</p><div class="tabs"><button id="profile-works" class="active" type="button">Todas as mídias <small>${shared.works.length}</small></button><button id="profile-recommendations" type="button">Recomendados por mim <small>${shared.recommendations.length}</small></button></div><div class="toolbar"><select id="profile-kind" aria-label="Tipo de mídia neste perfil"><option value="">Todos os tipos</option>${Object.entries(kinds).map(([key,label])=>`<option value="${key}">${esc(label)}</option>`).join('')}</select><input id="profile-filter" type="search" placeholder="Buscar neste perfil…" aria-label="Buscar neste perfil"></div><div id="shared-collection"></div>`;
+    host.innerHTML='<a class="text-link" href="#conexoes">← Voltar para Amigos</a>'+profileAvatar(shared.profile,true)+heading('Perfil de '+esc(shared.profile.display_name),esc(formattedProfileCode(shared.profile.profile_code)))+`<p class="subtle">Obras e comentários de sessões compartilhados com amigos. A lista disponível neste perfil é Recomendados por mim.</p><div class="tabs"><button id="profile-works" class="active" type="button">Todas as mídias <small>${shared.works.length}</small></button><button id="profile-recommendations" type="button">Recomendados por mim <small>${shared.recommendations.length}</small></button></div><div class="toolbar"><select id="profile-kind" aria-label="Tipo de mídia neste perfil"><option value="">Todos os tipos</option>${Object.entries(kinds).map(([key,label])=>`<option value="${key}">${esc(label)}</option>`).join('')}</select><input id="profile-filter" type="search" placeholder="Buscar neste perfil…" aria-label="Buscar neste perfil"></div><div id="shared-collection"></div>`;
     let recommendations=false;
     const detail=work=>{
       const sessions=shared.sessions.filter(session=>session.work_id===work.id);
@@ -113,7 +133,7 @@ function updateShell(){
   $('#users-nav').hidden=currentUser?.role!=='admin';
   $('#media-reviews-nav').hidden=currentUser?.role!=='admin';
   let controls=$('#account-controls');if(!controls){controls=document.createElement('div');controls.id='account-controls';controls.className='account-controls';$('.topbar').append(controls);}
-  controls.innerHTML=`<a href="#configuracoes" class="subtle">${esc(currentUser.display_name)} · ${currentUser.role==='admin'?'Administrador':'Usuário'}</a><button id="logout" class="secondary">Sair</button>`;
+  controls.innerHTML=`<a href="#configuracoes" class="subtle">${profileAvatar(currentUser)}${esc(currentUser.display_name)} · ${currentUser.role==='admin'?'Administrador':'Usuário'}</a><button id="logout" class="secondary">Sair</button>`;
   startConnectionNotifications();
   $('#logout').onclick=async()=>{try{await api('auth/logout','POST',{});}finally{currentUser=null;data={works:[],sessions:[],categories:[],lists:[]};showLogin(false);}};
 }
@@ -126,7 +146,7 @@ function showLogin(setup){
 async function startApp(){const auth=await api('auth/me');currentUser=auth.user;if(!currentUser){showLogin(auth.setup_required);return;}updateShell();await refresh();}
 function mountAccountPanel(){
   const section=document.createElement('section');section.className='settings-panel';section.innerHTML=`<h2>Minha conta</h2><p>${esc(currentUser.display_name)} · ${esc(currentUser.username)} · ${currentUser.role==='admin'?'Administrador':'Usuário padrão'}</p><p>Sua biblioteca, listas e sessões pertencem a esta conta.</p><form id="password-form">${field('Senha atual','current_password','','password','required autocomplete="current-password" maxlength="128"')}${field('Nova senha','new_password','','password','required minlength="10" maxlength="128" autocomplete="new-password"')}<div class="actions"><button type="submit" class="primary">Alterar minha senha</button></div><p class="form-message" role="alert"></p></form>`;
-  $('.settings-panel').before(section);
+  $('.settings-panel').before(section);mountProfilePhoto(section);
   $('#password-form').onsubmit=e=>{e.preventDefault();submit(e.target,async()=>{await api('auth/password','POST',Object.fromEntries(new FormData(e.target)));e.target.reset();toast('Senha alterada. As outras sessões foram encerradas.');});};
 }
 function renderPersonalSettings(){

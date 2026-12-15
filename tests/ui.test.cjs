@@ -18,7 +18,7 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
   const state={works:[work(1,'Filme de ação','Ação, Aventura','Favoritos','concluido'),work(2,'História misteriosa','Mistério','','assistindo'),work(3,'Drama para rever','Drama','Rever')],sessions:[],categories:['Ação','Aventura','Drama','Ficção científica','Mistério'],lists:['Favoritos','Rever']};
   state.works.push(...extraWorks);
   state.sessions.push(...(authOptions.sessions||[]));
-  let user=authOptions.anonymous?null:{id:1,username:'admin',display_name:'Administrador',role:authOptions.role||'admin',active:1,profile_code:'ABCDEFGH'};
+  let user=authOptions.anonymous?null:{id:1,username:'admin',display_name:'Administrador',role:authOptions.role||'admin',active:1,profile_code:'ABCDEFGH',avatar_url:authOptions.avatar||''};
   const social={profile:{display_name:'Administrador',profile_code:'ABCDEFGH'},incoming:[],outgoing:[],friends:[],following:[],followers:[],notifications:[],unread_count:0,...authOptions.connections};
   const foundProfile=authOptions.profile||{display_name:'Amigo',profile_code:'JKLMNPQR'};
   const mediaReviews=structuredClone(authOptions.mediaReviews||[]);
@@ -30,6 +30,7 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
     if(url==='/api/auth/me')result={user,setup_required:!!authOptions.setup};
     else if(url==='/api/auth/login'||url==='/api/auth/setup'){user={id:1,username:body.username,display_name:body.username,role:authOptions.role||'admin',active:1,profile_code:'ABCDEFGH'};result={user};}
     else if(url==='/api/auth/logout'){user=null;result={ok:true};}
+    else if(url==='/api/account/avatar'){user={...user,avatar_url:options.method==='DELETE'?'':'/api/avatars/ABCDEFGH?v=nova'};result={user};}
     else if(url==='/api/users')result=[];
     else if(url==='/api/admin/media/summary')result={pending_count:mediaReviews.filter(item=>item.reviewed_at==null).length};
     else if(url.startsWith('/api/admin/media?'))result={pending_count:mediaReviews.filter(item=>item.reviewed_at==null).length,items:mediaReviews.filter(item=>url.endsWith('all')||item.reviewed_at==null)};
@@ -89,6 +90,26 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
   const submit=s=>$(s).dispatchEvent(new win.Event('submit',{bubbles:true,cancelable:true}));
   return {dom,win,state,requests,$,input,submit};
 }
+
+test('usuário padrão pode preparar, salvar e remover a própria foto na conta',async t=>{
+  const x=await setup('configuracoes',[],{role:'user'});t.after(()=>x.dom.window.close());assert.ok(x.$('#profile-photo-form'));assert.equal(x.$('#remove-profile-photo').disabled,true);
+  const png=fs.readFileSync(path.join(root,'static/icons/icon-192.png'));let crop;
+  x.win.URL.createObjectURL=()=> 'blob:foto';x.win.URL.revokeObjectURL=()=>{};
+  x.win.Image=class{constructor(){this.naturalWidth=640;this.naturalHeight=480;}set src(value){x.win.queueMicrotask(()=>this.onload());}};
+  x.win.HTMLCanvasElement.prototype.getContext=()=>({drawImage:(...args)=>crop=args});
+  x.win.HTMLCanvasElement.prototype.toBlob=function(callback){assert.equal(this.width,256);assert.equal(this.height,256);callback(new x.win.Blob([png],{type:'image/png'}));};
+  Object.defineProperty(x.$('#profile-photo-file'),'files',{value:[new x.win.File([png],'foto.png',{type:'image/png'})]});x.submit('#profile-photo-form');
+  await until(()=>x.requests.some(request=>request.url==='/api/account/avatar'));
+  const sent=x.requests.find(request=>request.url==='/api/account/avatar');assert.equal(sent.method,'POST');assert.equal(sent.body.data,png.toString('base64'));assert.deepEqual(crop.slice(1),[80,0,480,480,0,0,256,256]);
+  await until(()=>x.$('.profile-photo-panel img'));assert.equal(x.$('#remove-profile-photo').disabled,false);assert.match(x.$('#account-controls img').getAttribute('src'),/api\/avatars/);
+  x.$('#remove-profile-photo').click();await until(()=>!x.$('.profile-photo-panel img'));assert.equal(x.$('#remove-profile-photo').disabled,true);
+});
+
+test('fotos aparecem em amigos, pedidos e no perfil compartilhado',async t=>{
+  const person={display_name:'Amigo',profile_code:'JKLMNPQR',avatar_url:'/api/avatars/JKLMNPQR?v=foto'};
+  const x=await setup('conexoes',[],{connections:{friends:[person],incoming:[{id:1,profile:person}]},sharedProfile:{profile:person,works:[],sessions:[],recommendations:[]}});t.after(()=>x.dom.window.close());await until(()=>x.$('#connections-overview .profile-avatar'));
+  assert.equal(x.win.document.querySelectorAll('#connections-overview img.profile-avatar').length,2);x.$('.profile-link').click();await until(()=>x.$('#page img.profile-avatar-large'));assert.equal(x.$('#page img.profile-avatar-large').getAttribute('src'),person.avatar_url);
+});
 
 test('admin recebe aviso de novo cadastro e completa a ficha na biblioteca do autor',async t=>{
   const item={id:17,title:'Cadastro incompleto',kind:'livro',year:null,created_at:1700000000,reviewed_at:null,owner:{display_name:'Autor',profile_code:'JKLMNPQR'},work:{...work(17,'Cadastro incompleto','',''),kind:'livro',year:null,creator:'',synopsis:'',source:'',source_id:''}};

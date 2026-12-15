@@ -42,6 +42,8 @@ def init(root):
         CREATE TABLE IF NOT EXISTS login_attempts (key TEXT PRIMARY KEY,count INTEGER NOT NULL,started INTEGER NOT NULL);
         ''')
         db.execute('BEGIN IMMEDIATE')
+        if 'avatar_file' not in {row['name'] for row in db.execute('PRAGMA table_info(users)')}:
+            db.execute("ALTER TABLE users ADD COLUMN avatar_file TEXT NOT NULL DEFAULT ''")
         if 'profile_code' not in {row['name'] for row in db.execute('PRAGMA table_info(users)')}:
             db.execute('ALTER TABLE users ADD COLUMN profile_code TEXT')
         db.execute('CREATE UNIQUE INDEX IF NOT EXISTS users_profile_code ON users(profile_code)')
@@ -96,7 +98,12 @@ def username(value):
 
 
 def public(user):
-    return {key: user[key] for key in ('id', 'username', 'display_name', 'role', 'active', 'profile_code')}
+    return {**{key: user[key] for key in ('id', 'username', 'display_name', 'role', 'active', 'profile_code')},'avatar_url':avatar_url(user)}
+
+
+def avatar_url(user):
+    name=user['avatar_file'] if 'avatar_file' in user.keys() else ''
+    return f"/api/avatars/{user['profile_code']}?v={name[:16]}" if name else ''
 
 
 def new_profile_code(db):

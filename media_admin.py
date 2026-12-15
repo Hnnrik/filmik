@@ -40,7 +40,7 @@ def administrator(root, actor):
 
 def owner_for(root, supplied):
     with accounts.connect(root) as db:
-        row=db.execute('SELECT id,display_name,profile_code,legacy_library FROM users WHERE profile_code=? AND active=1',(connections.code(supplied),)).fetchone()
+        row=db.execute('SELECT id,display_name,profile_code,legacy_library,avatar_file FROM users WHERE profile_code=? AND active=1',(connections.code(supplied),)).fetchone()
         if not row:
             raise NotFound('Cadastro não encontrado.')
         return dict(row)
@@ -61,7 +61,7 @@ def library(root, owner, write=False):
 def queue(root, actor, include_reviewed=False):
     administrator(root,actor)
     with accounts.connect(root) as db:
-        owners=[dict(row) for row in db.execute('SELECT id,display_name,profile_code,legacy_library FROM users WHERE active=1 AND id!=?',(actor,))]
+        owners=[dict(row) for row in db.execute('SELECT id,display_name,profile_code,legacy_library,avatar_file FROM users WHERE active=1 AND id!=?',(actor,))]
     items=[];pending=0
     for owner in owners:
         if not (accounts.library(root,owner)/'filmik.sqlite3').is_file():
