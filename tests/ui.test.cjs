@@ -58,6 +58,20 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
   return {dom,win,state,requests,$,input,submit};
 }
 
+test('estatísticas da biblioteca acompanham tipo, gênero, busca e status, incluindo as notas',async t=>{
+  const sessions=[{id:1,work_id:1,rating:5},{id:2,work_id:2,rating:1},{id:3,work_id:4,rating:3}];
+  const x=await setup('biblioteca',[{...work(4,'Série de ação','Ação','','assistindo'),kind:'serie'}],{sessions});t.after(()=>x.dom.window.close());
+  const values=()=>Array.from(x.win.document.querySelectorAll('#library-stats .stat strong'),node=>node.textContent);
+  const change=(selector,value)=>{x.$(selector).value=value;x.$(selector).dispatchEvent(new x.win.Event('change'));};
+  assert.deepEqual(values(),['4','2','1','3']);
+  x.$('[data-kind="serie"]').click();assert.deepEqual(values(),['1','1','0','3']);
+  x.$('[data-kind=""]').click();change('#filter-category','Ação');assert.deepEqual(values(),['2','1','1','4']);
+  change('#filter-status','concluido');assert.deepEqual(values(),['1','0','1','5']);
+  change('#filter-status','');x.input('#filter-q','Série');assert.deepEqual(values(),['1','1','0','3']);
+  x.input('#filter-q','nenhuma obra');assert.deepEqual(values(),['0','0','0','—']);
+  x.input('#filter-q','');change('#filter-category','');assert.deepEqual(values(),['4','2','1','3']);
+});
+
 test('categorias sugerem por texto sem acento e ficam como tags removíveis',async t=>{
   const x=await setup();t.after(()=>x.dom.window.close());
   x.$('#add-work').click();x.$('#manual-work').click();

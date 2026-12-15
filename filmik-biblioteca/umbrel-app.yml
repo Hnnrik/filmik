@@ -4,7 +4,7 @@ name: Intencine
 tagline: Seu diário de filmes, livros, jogos e música
 icon: https://raw.githubusercontent.com/Hnnrik/filmik/main/filmik-biblioteca/icon.svg
 category: media
-version: "0.8.1"
+version: "0.8.2"
 port: 3080
 description: >-
   Biblioteca pessoal de filmes, séries, animes, livros, jogos, músicas e álbuns.
@@ -19,9 +19,8 @@ repo: https://github.com/Hnnrik/filmik
 support: https://github.com/Hnnrik/filmik/issues
 gallery: []
 releaseNotes: >-
-  Retrospectiva com filtro por tipo de midia e periodos semana, mes, ano e tudo.
-  Semana selecionada por padrao e data de referencia para consultar o historico.
-  Totais e graficos seguem os mesmos filtros.
+  Estatisticas da biblioteca acompanham os filtros de tipo de midia, categoria,
+  status e busca. A nota media considera apenas sessoes das obras exibidas.
 dependencies: []
 path: ""
 defaultUsername: ""
