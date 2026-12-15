@@ -17,6 +17,7 @@ from contextvars import ContextVar
 from http.cookies import SimpleCookie, CookieError
 import accounts
 import connections
+import spoilers
 import catalogs
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -92,7 +93,7 @@ def init_db():
           PRIMARY KEY(kind, name_key));
         ''')
         session_columns = {r['name'] for r in db.execute('PRAGMA table_info(sessions)')}
-        for name, definition in {'unit_start': 'INTEGER', 'unit_end': 'INTEGER', 'duration_minutes': 'REAL'}.items():
+        for name, definition in {'unit_start': 'INTEGER', 'unit_end': 'INTEGER', 'duration_minutes': 'REAL', 'contains_spoiler': 'INTEGER NOT NULL DEFAULT 0'}.items():
             if name not in session_columns:
                 db.execute(f'ALTER TABLE sessions ADD COLUMN {name} {definition}')
         work_columns = {r['name'] for r in db.execute('PRAGMA table_info(works)')}
@@ -225,6 +226,9 @@ def clean_session(raw, rating_scale=5):
     comment = raw.get('comment', '')
     if not isinstance(comment, str) or len(comment) > 50000:
         raise ValueError('Comentário inválido.')
+    contains_spoiler=raw.get('contains_spoiler',False)
+    if type(contains_spoiler) not in (bool,int) or contains_spoiler not in (0,1):
+        raise ValueError('A marcação de spoiler deve ser verdadeira ou falsa.')
     if rating_scale not in (5, 10):
         raise ValueError('Escala de avaliação inválida.')
     rating = number(raw.get('rating'), 'Nota', 0, rating_scale, True)
@@ -238,7 +242,7 @@ def clean_session(raw, rating_scale=5):
     return dict(work_id=number(raw.get('work_id'), 'Obra', 1, 2**31, integer=True), date=str(date),
                 season=number(raw.get('season', 1), 'Temporada', 1, 10000, integer=True),
                 episode_start=start, episode_end=end, rating=rating * 10 / rating_scale if rating is not None else None,
-                comment=comment.strip(), rewatch=int(bool(raw.get('rewatch', False))), status=status,
+                comment=comment.strip(), contains_spoiler=int(contains_spoiler), rewatch=int(bool(raw.get('rewatch', False))), status=status,
                 status_order=number(raw.get('status_order', 0), 'Ordem do status', 0, 2**53, integer=True),
                 unit_start=unit_start, unit_end=unit_end,
                 duration_minutes=number(raw.get('duration_minutes'), 'Tempo da sessão em minutos', 0, 100000, True))
@@ -274,22 +278,20 @@ def state(db):
     return dict(works=works, sessions=sessions, categories=catalog_names(db, 'category'), lists=catalog_names(db, 'list'))
 
 
-def shared_profile(target, cover_name=None):
+def shared_profile(target, cover_name=None, viewer_id=None, viewer_library=None, reveal_session_id=None):
     """Whitelist for friends. No library context switch or write access."""
     library=accounts.library(DATA,target)
     database=library/'filmik.sqlite3'
     result={'profile':connections.profile(target),'works':[],'sessions':[],'recommendations':[]}
     if not database.is_file():
-        return None if cover_name else result
-    fields=('id','title','kind','year','genres','synopsis','status','runtime','creator')
+        return None if cover_name or reveal_session_id else result
+    fields=('id','title','kind','year','genres','synopsis','status','runtime','creator','total_episodes','total_pages','total_tracks','duration_seconds','platform','album_title')
     with closing(sqlite3.connect(database.resolve().as_uri()+'?mode=ro',uri=True,timeout=20)) as db:
         db.row_factory=sqlite3.Row
-        rows=db.execute('SELECT '+','.join(fields)+',cover,lists FROM works ORDER BY created_at DESC,id DESC').fetchall()
-        film_ids=set()
+        rows=db.execute('SELECT '+','.join(fields)+',cover,lists,source,source_id,isbn FROM works ORDER BY created_at DESC,id DESC').fetchall()
+        works_by_id={row['id']:dict(row) for row in rows}
         for row in rows:
             recommended=any(tag_key(name.strip())==tag_key(RECOMMENDATIONS) for name in (row['lists'] or '').split(',') if name.strip())
-            if row['kind']!='filme' and not recommended:
-                continue
             valid_cover=re.fullmatch(r'/covers/([a-f0-9]{64}\.(?:jpg|png|webp))',row['cover'] or '')
             if cover_name:
                 if valid_cover and valid_cover[1]==cover_name:
@@ -299,25 +301,36 @@ def shared_profile(target, cover_name=None):
                 continue
             work={key:row[key] for key in fields}
             work['cover']=f"/api/profiles/{target['profile_code']}/covers/{valid_cover[1]}" if valid_cover else ''
-            if row['kind']=='filme':
-                film_ids.add(row['id'])
-                result['works'].append(work)
+            result['works'].append(work)
             if recommended:
                 result['recommendations'].append(work)
         if cover_name:
             return None
-        for row in db.execute('SELECT id,work_id,date,rating,comment,status FROM sessions ORDER BY date DESC,id DESC'):
-            if row['work_id'] in film_ids:
-                entry=dict(row)
-                if entry['rating'] is not None:
-                    entry['rating']/=2
-                result['sessions'].append(entry)
+        columns={row['name'] for row in db.execute('PRAGMA table_info(sessions)')}
+        spoiler_field='contains_spoiler' if 'contains_spoiler' in columns else '0 AS contains_spoiler'
+        session_fields='id,work_id,date,rating,comment,status,season,episode_start,episode_end,unit_start,unit_end,duration_minutes,rewatch,'+spoiler_field
+        if reveal_session_id is not None:
+            row=db.execute('SELECT '+session_fields+' FROM sessions WHERE id=?',(reveal_session_id,)).fetchone()
+            return {'id':row['id'],'comment':row['comment']} if row and row['work_id'] in works_by_id else None
+        progress=spoilers.Progress(viewer_library/'filmik.sqlite3') if viewer_id!=target['id'] and viewer_library else None
+        for row in db.execute('SELECT '+session_fields+' FROM sessions ORDER BY date DESC,id DESC'):
+            if row['work_id'] not in works_by_id:
+                continue
+            entry=dict(row)
+            if entry['rating'] is not None:
+                entry['rating']/=2
+            entry['contains_spoiler']=bool(entry['contains_spoiler'])
+            hidden=bool(entry['comment'] and entry['contains_spoiler'] and viewer_id!=target['id'] and (progress is None or not progress.allows(works_by_id[row['work_id']],entry)))
+            entry['spoiler_hidden']=hidden
+            if hidden:
+                entry['comment']=None
+            result['sessions'].append(entry)
     return result
 
 
 def fetch_json(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.12.0', 'Content-Type': 'application/json', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.13.0', 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -412,7 +425,7 @@ def remote_cover(url):
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.12.0', 'Accept': 'image/jpeg,image/png,image/webp'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.13.0', 'Accept': 'image/jpeg,image/png,image/webp'})
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):
@@ -509,7 +522,7 @@ class Handler(SimpleHTTPRequestHandler):
             shared_match=re.fullmatch(r'/api/profiles/([^/]+)(?:/covers/([a-f0-9]{64}\.(?:jpg|png|webp)))?',path)
             if shared_match:
                 target=connections.view_target(DATA,self.user['id'],shared_match[1])
-                shared=shared_profile(target,shared_match[2])
+                shared=shared_profile(target,shared_match[2],viewer_id=self.user['id'],viewer_library=data_dir())
                 if shared_match[2]:
                     if shared is None:
                         return self.reply({'error':'Capa não encontrada.'},404)
@@ -595,6 +608,11 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.auth_action(path, raw)
             if not self.authorized(admin=path == '/api/settings' or path.startswith('/api/users')):
                 return
+            reveal_match=re.fullmatch(r'/api/profiles/([^/]+)/sessions/(\d{1,18})/reveal',path)
+            if reveal_match and self.command=='POST':
+                target=connections.view_target(DATA,self.user['id'],reveal_match[1])
+                revealed=shared_profile(target,viewer_id=self.user['id'],viewer_library=data_dir(),reveal_session_id=int(reveal_match[2]))
+                return self.reply(revealed if revealed else {'error':'Sessão não encontrada.'},200 if revealed else 404)
             if path == '/api/connections/requests' and self.command == 'POST':
                 return self.reply(connections.request_follow(DATA, self.user['id'], raw.get('code')))
             connection_match = re.fullmatch(r'/api/connections/requests/(\d{1,18})', path)
@@ -785,6 +803,8 @@ class Handler(SimpleHTTPRequestHandler):
                     work = db.execute('SELECT * FROM works WHERE id=?', (values['work_id'],)).fetchone()
                     if not work:
                         raise ValueError('Obra não encontrada.')
+                    if old_session and 'contains_spoiler' not in raw:
+                        values['contains_spoiler']=old_session['contains_spoiler']
                     if values['status'] is None:
                         values['status'] = old_session['status'] if old_session and old_session['status'] else work['status']
                     values['status_order'] = db.execute('SELECT COALESCE(MAX(status_order),0)+1 FROM sessions').fetchone()[0]

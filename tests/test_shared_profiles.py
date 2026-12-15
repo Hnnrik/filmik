@@ -37,7 +37,7 @@ class SharedProfileTests(unittest.TestCase):
         self.assertEqual(status,200,result)
         return result['cover']
 
-    def test_profile_whitelist_exposes_films_comments_and_only_recommendations(self):
+    def test_profile_whitelist_exposes_all_media_comments_and_only_recommendations(self):
         film=self.work(kind='filme',title='Filme compartilhado',lists='Lista secreta, Recomendados por mim')
         book=self.work(kind='livro',title='Livro privado',lists='Outra lista secreta')
         self.work(kind='serie',title='Série privada')
@@ -52,12 +52,12 @@ class SharedProfileTests(unittest.TestCase):
         self.approve()
         status,shared=self.request(self.url_profile+'?list=Lista%20secreta')
         self.assertEqual(status,200,shared)
-        self.assertEqual([w['title'] for w in shared['works']],['Filme compartilhado'])
+        self.assertEqual({w['kind'] for w in shared['works']},{'filme','livro','serie','jogo'})
         self.assertEqual({w['id'] for w in shared['recommendations']},{film,recommended})
-        self.assertEqual({s['rating'] for s in shared['sessions']},{0,4})
-        self.assertEqual({s['comment'] for s in shared['sessions']},{'Comentário compartilhado','<script>texto literal</script>'})
+        self.assertEqual({s['rating'] for s in shared['sessions']},{0,4,5})
+        self.assertEqual({s['comment'] for s in shared['sessions']},{'Comentário compartilhado','<script>texto literal</script>','Comentário privado de livro'})
         encoded=json.dumps(shared,ensure_ascii=False)
-        for secret in ('Lista secreta','Outra lista secreta','Livro privado','Série privada','Comentário privado de livro','segredo-credencial','Comentário do visitante'):
+        for secret in ('Lista secreta','Outra lista secreta','segredo-credencial','Comentário do visitante'):
             self.assertNotIn(secret,encoded)
         self.assertEqual(set(shared),{'profile','works','sessions','recommendations'})
         self.assertEqual(set(shared['profile']),{'display_name','profile_code'})
@@ -86,16 +86,19 @@ class SharedProfileTests(unittest.TestCase):
         png=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aM1sAAAAASUVORK5CYII=')
         public_cover=self.image(png)
         private_cover=self.image(png+b'private-cover')
+        unused_cover=self.image(png+b'unused-cover')
         self.work(kind='filme',title='Filme com capa',cover=public_cover)
         self.work(kind='livro',title='Livro com capa privada',cover=private_cover)
         self.viewer();self.approve()
         shared=self.request(self.url_profile)[1]
-        cover=shared['works'][0]['cover']
+        cover=next(work['cover'] for work in shared['works'] if work['kind']=='filme')
         self.assertEqual(cover,self.url_profile+'/covers/'+public_cover.split('/')[-1])
         with urllib.request.urlopen(urllib.request.Request(self.url+cover,headers={'Cookie':self.cookie})) as response:
             self.assertEqual(response.read(),png)
             self.assertEqual(response.headers['Cache-Control'],'no-store')
-        self.assertEqual(self.request(self.url_profile+'/covers/'+private_cover.split('/')[-1])[0],404)
+        with urllib.request.urlopen(urllib.request.Request(self.url+self.url_profile+'/covers/'+private_cover.split('/')[-1],headers={'Cookie':self.cookie})) as response:
+            self.assertEqual(response.read(),png+b'private-cover')
+        self.assertEqual(self.request(self.url_profile+'/covers/'+unused_cover.split('/')[-1])[0],404)
         self.cookie=self.owner_cookie
         self.request('/api/connections/followers','DELETE',{'code':self.person['profile_code']})
         self.cookie=self.viewer_cookie

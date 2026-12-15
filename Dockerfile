@@ -6,6 +6,7 @@ COPY --chown=filmik:filmik server.py ./
 COPY --chown=filmik:filmik catalogs.py ./
 COPY --chown=filmik:filmik accounts.py ./
 COPY --chown=filmik:filmik connections.py ./
+COPY --chown=filmik:filmik spoilers.py ./
 COPY --chown=filmik:filmik manage_accounts.py ./
 COPY --chown=filmik:filmik categories.txt ./
 COPY --chown=filmik:filmik static ./static

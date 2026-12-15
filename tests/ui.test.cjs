@@ -33,6 +33,10 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
     else if(url==='/api/connections/summary')result={unread_count:social.unread_count};
     else if(url==='/api/connections')result=structuredClone(social);
     else if(url.startsWith('/api/profiles?code='))result={profile:foundProfile,relationship:authOptions.relationship||'none'};
+    else if(url.startsWith('/api/profiles/')&&url.endsWith('/reveal')){
+      if(authOptions.revealError)return {ok:false,status:403,json:async()=>({error:authOptions.revealError})};
+      result={id:Number(url.split('/').at(-2)),comment:authOptions.revealedComment||'Comentário revelado'};
+    }
     else if(url.startsWith('/api/profiles/')){
       if(authOptions.sharedError)return {ok:false,status:403,json:async()=>({error:authOptions.sharedError})};
       result=authOptions.sharedProfile||{profile:foundProfile,works:[],sessions:[],recommendations:[]};
@@ -64,6 +68,7 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
     }else if(url==='/api/works'){
       const id=Math.max(...state.works.map(w=>w.id))+1;state.works.push({...body,id,status:'quero-assistir',progress:0});result={id};
     }else if(url==='/api/sessions'){const id=state.sessions.length+1;state.sessions.push({...body,id,work_id:Number(body.work_id),rating:body.rating===''?null:Number(body.rating)});state.works.find(w=>w.id===Number(body.work_id)).status=body.status;result={id};}
+    else if(url.startsWith('/api/sessions/')){const id=Number(url.split('/').at(-1));Object.assign(state.sessions.find(session=>session.id===id),body,{work_id:Number(body.work_id),rating:body.rating===''?null:Number(body.rating)});result={id};}
     else if(url==='/api/search?q=Interestelar&kind=filme')result=[{title:'Interestelar',kind:'filme',source:'tmdb',source_id:'157336',remote_cover:'https://image.tmdb.org/t/p/w500/example.jpg'}];
     else if(url.startsWith('/api/catalog?'))result={genres:'Ficção científica',remote_cover:'https://image.tmdb.org/t/p/w500/example.jpg'};
     else throw new Error('Requête inattendue: '+url);
@@ -77,12 +82,45 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
   return {dom,win,state,requests,$,input,submit};
 }
 
+test('sessão permite marcar spoiler, exibe o aviso no diário e mantém a marcação na edição',async t=>{
+  const x=await setup();t.after(()=>x.dom.window.close());x.$('[data-work="1"]').click();x.$('#log-work').click();
+  assert.equal(x.$('[name=contains_spoiler]').checked,false);x.$('[name=contains_spoiler]').checked=true;x.input('#f-comment','Revelação do final');x.submit('#session-form');await until(()=>!x.$('#modal').open);
+  assert.equal(x.requests.find(request=>request.url==='/api/sessions').body.contains_spoiler,true);
+  x.$('[data-work="1"]').click();assert.match(x.$('#modal-body').textContent,/Contém spoiler/);x.$('[data-edit-session="1"]').click();assert.equal(x.$('[name=contains_spoiler]').checked,true);
+  x.$('[name=contains_spoiler]').checked=false;x.submit('#session-form');await until(()=>x.requests.some(request=>request.url==='/api/sessions/1'));
+  assert.equal(x.requests.find(request=>request.url==='/api/sessions/1').body.contains_spoiler,false);
+});
+
+test('perfil oferece todos os tipos e seus comentários, mantendo apenas recomendados como lista',async t=>{
+  const works=['filme','serie','anime','livro','jogo','musica','album'].map((kind,i)=>({...work(i+1,'Obra '+kind,'Ação',''),kind}));
+  const sharedProfile={profile:{display_name:'Amigo',profile_code:'JKLMNPQR'},works,recommendations:[works[6]],sessions:works.map(work=>({id:work.id,work_id:work.id,date:'2026-12-08',season:1,episode_start:1,episode_end:3,comment:'Comentário '+work.kind,rating:4}))};
+  const x=await setup('perfil/JKLMNPQR',[],{sharedProfile});t.after(()=>x.dom.window.close());await until(()=>x.$('#profile-kind'));
+  for(const work of works){x.$('#profile-kind').value=work.kind;x.$('#profile-kind').dispatchEvent(new x.win.Event('change'));assert.equal(x.win.document.querySelectorAll('[data-shared-work]').length,1);x.$('[data-shared-work]').click();assert.match(x.$('#modal-body').textContent,new RegExp('Comentário '+work.kind));x.$('#close-modal').click();}
+  assert.equal(x.win.document.querySelectorAll('#page .tabs button').length,2);assert.doesNotMatch(x.$('#page').textContent,/Favoritos|Rever/);
+});
+
+test('comentário com spoiler só entra na tela depois de revelar e pode ser ocultado novamente',async t=>{
+  const sharedProfile={profile:{display_name:'Amigo',profile_code:'JKLMNPQR'},works:[work(1,'Obra','','')],recommendations:[],sessions:[{id:7,work_id:1,date:'2026-12-08',contains_spoiler:true,spoiler_hidden:true,comment:null},{id:8,work_id:1,date:'2026-12-08',contains_spoiler:true,spoiler_hidden:false,comment:'Já conhecido'}]};
+  const secret='O final <img src=x onerror=alert(1)>';
+  const x=await setup('perfil/JKLMNPQR',[],{sharedProfile,revealedComment:secret});t.after(()=>x.dom.window.close());await until(()=>x.$('[data-shared-work]'));x.$('[data-shared-work]').click();
+  assert.match(x.$('#modal-body').textContent,/Já conhecido/);assert.doesNotMatch(x.$('#modal-body').textContent,/O final/);assert.ok(!x.requests.some(request=>request.url.endsWith('/reveal')));
+  x.$('[data-reveal-spoiler]').click();await until(()=>x.$('[data-hide-spoiler]'));assert.match(x.$('#modal-body').textContent,/O final/);assert.equal(x.$('#modal-body img'),null);
+  assert.ok(x.requests.some(request=>request.url==='/api/profiles/JKLMNPQR/sessions/7/reveal'&&request.method==='POST'));
+  x.$('[data-hide-spoiler]').click();assert.doesNotMatch(x.$('#modal-body').textContent,/O final/);assert.ok(x.$('[data-reveal-spoiler]'));
+  x.$('#close-modal').click();x.$('[data-shared-work]').click();assert.doesNotMatch(x.$('#modal-body').textContent,/O final/);
+});
+
+test('falha de permissão ao revelar mantém o spoiler oculto',async t=>{
+  const sharedProfile={profile:{display_name:'Amigo',profile_code:'JKLMNPQR'},works:[work(1,'Obra','','')],recommendations:[],sessions:[{id:7,work_id:1,date:'2026-12-08',contains_spoiler:true,spoiler_hidden:true,comment:null}]};
+  const x=await setup('perfil/JKLMNPQR',[],{sharedProfile,revealError:'Amizade removida.'});t.after(()=>x.dom.window.close());await until(()=>x.$('[data-shared-work]'));x.$('[data-shared-work]').click();x.$('[data-reveal-spoiler]').click();await until(()=>x.$('#toast').textContent==='Amizade removida.');assert.equal(x.$('[data-hide-spoiler]'),null);assert.ok(x.$('[data-reveal-spoiler]'));
+});
+
 test('perfil seguido mostra filmes e comentários corretos com IDs iguais aos da própria biblioteca',async t=>{
   const profile={display_name:'Conexão',profile_code:'JKLMNPQR'};
   const film={...work(1,'Filme da conexão','Ação','','concluido'),synopsis:'Sinopse da conexão'};
   const sharedProfile={profile,works:[film],recommendations:[film,{...work(8,'Livro recomendado','',''),kind:'livro'}],sessions:[{id:1,work_id:1,date:'2026-12-08',rating:4,status:'concluido',comment:'Comentário da conexão <img src=x onerror=alert(1)>'}]};
   const x=await setup('conexoes',[],{role:'user',connections:{friends:[profile]},sharedProfile,sessions:[{id:1,work_id:1,date:'2026-12-08',rating:1,comment:'Comentário só meu'}]});t.after(()=>x.dom.window.close());
-  await until(()=>x.$('.profile-link'));x.$('.profile-link').click();await until(()=>x.$('#profile-films'));
+  await until(()=>x.$('.profile-link'));x.$('.profile-link').click();await until(()=>x.$('#profile-works'));
   assert.equal(x.$('#add-work').hidden,true);assert.match(x.$('#shared-collection').textContent,/Filme da conexão/);assert.match(x.$('#shared-collection .rating').textContent,/4\/5/);
   assert.equal(x.$('#page [data-work]'),null);assert.equal(x.$('#page [data-recommend]'),null);assert.doesNotMatch(x.$('#page').textContent,/Favoritos|Rever/);
   x.$('[data-shared-work="1"]').click();assert.match(x.$('#modal-body').textContent,/Comentário da conexão/);assert.doesNotMatch(x.$('#modal-body').textContent,/Comentário só meu/);assert.equal(x.$('#modal-body img'),null);assert.equal(x.$('#modal-body [data-edit-session]'),null);assert.equal(x.$('#log-work'),null);
@@ -99,8 +137,8 @@ test('busca permite abrir perfil apenas de quem já é seguido e acesso negado m
 });
 
 test('perfil vazio mantém somente as abas Filmes e Recomendados por mim',async t=>{
-  const x=await setup('perfil/JKLMNPQR');t.after(()=>x.dom.window.close());await until(()=>x.$('#profile-films'));
-  assert.equal(x.win.document.querySelectorAll('#page .tabs button').length,2);assert.match(x.$('#shared-collection').textContent,/Nenhum filme/);
+  const x=await setup('perfil/JKLMNPQR');t.after(()=>x.dom.window.close());await until(()=>x.$('#profile-works'));
+  assert.equal(x.win.document.querySelectorAll('#page .tabs button').length,2);assert.match(x.$('#shared-collection').textContent,/Nenhuma obra/);
   x.$('#profile-recommendations').click();assert.match(x.$('#shared-collection').textContent,/Nenhuma recomendação/);
 });
 
@@ -140,7 +178,7 @@ test('pedido recebido aparece na busca sem oferecer outro pedido de amizade',asy
   const x=await setup('conexoes',[],{relationship:'incoming',connections:{incoming:[{id:8,profile}]}});t.after(()=>x.dom.window.close());
   x.input('#profile-search-code','JKLM-NPQR');x.submit('#profile-search-form');await until(()=>x.$('#profile-result').textContent.includes('Pedidos recebidos'));
   assert.equal(x.$('#request-connection'),null);assert.equal(x.$('.profile-link'),null);
-  x.$('[data-connection-action="accept"]').click();await until(()=>x.$('.profile-link'));x.$('.profile-link').click();await until(()=>x.$('#profile-films'));
+  x.$('[data-connection-action="accept"]').click();await until(()=>x.$('.profile-link'));x.$('.profile-link').click();await until(()=>x.$('#profile-works'));
   assert.match(x.$('#page h1').textContent,/Perfil de Amigo/);
 });
 
