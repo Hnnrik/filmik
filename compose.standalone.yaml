@@ -1,0 +1,34 @@
+name: intencine-standalone
+services:
+  intencine:
+    image: intencine-standalone:local
+    build: .
+    container_name: intencine
+    init: true
+    restart: unless-stopped
+    user: "1000:1000"
+    ports:
+      - "127.0.0.1:${INTENCINE_PORT:-13080}:3080"
+    environment:
+      FILMIK_HOST: 0.0.0.0
+      FILMIK_DATA: /data
+      PORT: 3080
+      FILMIK_SECURE_COOKIE: "1"
+    volumes:
+      - type: bind
+        source: ./data
+        target: /data
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

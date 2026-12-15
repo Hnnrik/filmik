@@ -1,5 +1,7 @@
 # Intencine
 
+**Esta branch prepara a execução independente da loja do Umbrel.** Siga [RODAR-FORA-DO-UMBREL.md](RODAR-FORA-DO-UMBREL.md) para copiar contas e bibliotecas e usar o login próprio pelo Tailscale Serve. Use `compose.standalone.yaml`; os arquivos da loja permanecem disponíveis para compatibilidade.
+
 Aplicação pessoal de filmes, séries, animes, livros, jogos, músicas e álbuns para rodar no seu servidor, com interface em português. Compatível com Raspberry Pi 5 (ARM64). Python e SQLite, sem dependências Python externas.
 
 Para a instalação na conta **Hnnrik**, siga [INSTALAR-NO-UMBREL.md](INSTALAR-NO-UMBREL.md). A raiz deste projeto já contém a loja e o workflow manual de publicação, configurados para `Hnnrik/filmik`. Os endereços só estarão disponíveis depois de publicar o repositório e a imagem. As instruções genéricas abaixo também permitem adaptar para outras contas.

@@ -1,4 +1,4 @@
-name: Publicar Intencine
+name: Publicar Intencine Independente
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: publicar-filmik
+  group: publicar-intencine-standalone
   cancel-in-progress: false
 
 jobs:
@@ -56,11 +56,10 @@ jobs:
           platforms: linux/arm64,linux/amd64
           push: true
           tags: |
-            ghcr.io/hnnrik/filmik:0.9.0
-            ghcr.io/hnnrik/filmik:latest
+            ghcr.io/hnnrik/filmik:standalone-beta
           labels: |
             org.opencontainers.image.title=Intencine
-            org.opencontainers.image.version=0.9.0
+            org.opencontainers.image.version=0.9.0-standalone-beta
             org.opencontainers.image.source=https://github.com/Hnnrik/filmik
           cache-from: type=gha
           cache-to: type=gha,mode=max
