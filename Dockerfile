@@ -5,6 +5,7 @@ RUN groupadd -g 1000 filmik && useradd -u 1000 -g filmik filmik && mkdir /data &
 COPY --chown=filmik:filmik server.py ./
 COPY --chown=filmik:filmik catalogs.py ./
 COPY --chown=filmik:filmik accounts.py ./
+COPY --chown=filmik:filmik connections.py ./
 COPY --chown=filmik:filmik manage_accounts.py ./
 COPY --chown=filmik:filmik categories.txt ./
 COPY --chown=filmik:filmik static ./static

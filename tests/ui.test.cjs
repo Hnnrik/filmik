@@ -18,16 +18,30 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
   const state={works:[work(1,'Filme de ação','Ação, Aventura','Favoritos','concluido'),work(2,'História misteriosa','Mistério','','assistindo'),work(3,'Drama para rever','Drama','Rever')],sessions:[],categories:['Ação','Aventura','Drama','Ficção científica','Mistério'],lists:['Favoritos','Rever']};
   state.works.push(...extraWorks);
   state.sessions.push(...(authOptions.sessions||[]));
-  let user=authOptions.anonymous?null:{id:1,username:'admin',display_name:'Administrador',role:authOptions.role||'admin',active:1};
+  let user=authOptions.anonymous?null:{id:1,username:'admin',display_name:'Administrador',role:authOptions.role||'admin',active:1,profile_code:'ABCDEFGH'};
+  const social={profile:{display_name:'Administrador',profile_code:'ABCDEFGH'},incoming:[],outgoing:[],following:[],followers:[],notifications:[],unread_count:0,...authOptions.connections};
+  const foundProfile=authOptions.profile||{display_name:'Amigo',profile_code:'JKLMNPQR'};
   const settings={};
   const requests=[];
   win.fetch=async(url,options={})=>{
     const body=options.body?JSON.parse(options.body):null;requests.push({url,body,method:options.method});
     let result;
     if(url==='/api/auth/me')result={user,setup_required:!!authOptions.setup};
-    else if(url==='/api/auth/login'||url==='/api/auth/setup'){user={id:1,username:body.username,display_name:body.username,role:authOptions.role||'admin',active:1};result={user};}
+    else if(url==='/api/auth/login'||url==='/api/auth/setup'){user={id:1,username:body.username,display_name:body.username,role:authOptions.role||'admin',active:1,profile_code:'ABCDEFGH'};result={user};}
     else if(url==='/api/auth/logout'){user=null;result={ok:true};}
     else if(url==='/api/users')result=[];
+    else if(url==='/api/connections/summary')result={unread_count:social.unread_count};
+    else if(url==='/api/connections')result=structuredClone(social);
+    else if(url.startsWith('/api/profiles?code='))result={profile:foundProfile,relationship:authOptions.relationship||'none'};
+    else if(url==='/api/connections/requests'){social.outgoing.push({id:99,profile:foundProfile});result={id:99,status:'pending'};}
+    else if(url.startsWith('/api/connections/requests/')){
+      const id=Number(url.split('/').at(-1));const item=social.incoming.find(item=>item.id===id);
+      if(body.action==='accept'&&item)social.followers.push(item.profile);
+      social.incoming=social.incoming.filter(item=>item.id!==id);social.outgoing=social.outgoing.filter(item=>item.id!==id);result={ok:true};
+    }
+    else if(url==='/api/connections/notifications/read'){social.unread_count=0;social.notifications.forEach(note=>note.read=true);result={ok:true};}
+    else if(url==='/api/connections/following'){social.following=social.following.filter(profile=>profile.profile_code!==body.code);result={ok:true};}
+    else if(url==='/api/connections/followers'){social.followers=social.followers.filter(profile=>profile.profile_code!==body.code);result={ok:true};}
     else if(url==='/api/settings'){if(body)Object.assign(settings,body);result={tmdb_configured:!!settings.tmdb_token,igdb_configured:!!(settings.igdb_client_id&&settings.igdb_client_secret)};}
     else if(url==='/api/state')result=structuredClone(state);
     else if(url==='/api/tags'){
@@ -57,6 +71,35 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
   const submit=s=>$(s).dispatchEvent(new win.Event('submit',{bubbles:true,cancelable:true}));
   return {dom,win,state,requests,$,input,submit};
 }
+
+test('usuário padrão encontra perfil pelo código e envia pedido sem seguir automaticamente',async t=>{
+  const x=await setup('conexoes',[],{role:'user'});t.after(()=>x.dom.window.close());await until(()=>x.$('#my-profile-code')?.value==='ABCD-EFGH');
+  x.input('#profile-search-code','JKLM-NPQR');x.submit('#profile-search-form');await until(()=>x.$('#request-connection'));
+  assert.match(x.$('#profile-result').textContent,/Amigo/);x.$('#request-connection').click();await until(()=>x.$('#profile-result').textContent.includes('Pedido enviado'));
+  assert.ok(x.requests.some(request=>request.url==='/api/connections/requests'&&request.body.code==='JKLMNPQR'));
+  await until(()=>x.$('[data-connection-action="cancel"]'));
+  assert.match(x.$('#connections-overview').textContent,/Seguidos \(0\)/);assert.ok(!x.requests.some(request=>request.url==='/api/users'||request.url==='/api/settings'));
+  x.$('[data-connection-action="cancel"]').click();await until(()=>!x.$('[data-connection-action="cancel"]'));
+});
+
+test('pedidos recebidos podem ser aceitos e notificações marcadas como lidas',async t=>{
+  const profile={display_name:'Amigo',profile_code:'JKLMNPQR'};
+  const x=await setup('conexoes',[],{connections:{incoming:[{id:4,profile}],unread_count:1,notifications:[{id:1,kind:'request',request_status:'pending',profile,created_at:1700000000,read:false}]}});t.after(()=>x.dom.window.close());
+  await until(()=>x.$('[data-connection-action="accept"]'));assert.equal(x.$('#connections-badge').hidden,false);assert.equal(x.$('#connections-badge').textContent,'1');
+  x.$('[data-connection-action="accept"]').click();await until(()=>x.$('[data-remove-connection="followers"]'));
+  assert.ok(x.requests.some(request=>request.url==='/api/connections/requests/4'&&request.body.action==='accept'));
+  x.$('#read-connections').click();await until(()=>x.$('#connections-badge').hidden);assert.match(x.$('#connections-overview').textContent,/Seguidores \(1\)/);
+  x.$('[data-remove-connection="followers"]').click();await until(()=>!x.$('[data-remove-connection="followers"]'));
+});
+
+test('conexões permitem recusar, deixar de seguir e escapam nomes de perfil',async t=>{
+  const profile={display_name:'<img src=x onerror=alert(1)>',profile_code:'JKLMNPQR'};
+  const x=await setup('conexoes',[],{profile,connections:{incoming:[{id:7,profile}],following:[profile]}});t.after(()=>x.dom.window.close());
+  await until(()=>x.$('[data-connection-action="reject"]'));assert.equal(x.$('#connections-overview img'),null);
+  x.$('[data-connection-action="reject"]').click();await until(()=>!x.$('[data-connection-action="reject"]'));
+  x.$('[data-remove-connection="following"]').click();await until(()=>!x.$('[data-remove-connection="following"]'));
+  x.input('#profile-search-code','JKLM-NPQR');x.submit('#profile-search-form');await until(()=>x.$('#request-connection'));assert.equal(x.$('#profile-result img'),null);assert.match(x.$('#profile-result').textContent,/<img/);
+});
 
 test('estatísticas da biblioteca acompanham tipo, gênero, busca e status, incluindo as notas',async t=>{
   const sessions=[{id:1,work_id:1,rating:5},{id:2,work_id:2,rating:1},{id:3,work_id:4,rating:3}];

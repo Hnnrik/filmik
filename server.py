@@ -16,6 +16,7 @@ import threading
 from contextvars import ContextVar
 from http.cookies import SimpleCookie, CookieError
 import accounts
+import connections
 import catalogs
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -275,7 +276,7 @@ def state(db):
 
 def fetch_json(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.9.0', 'Content-Type': 'application/json', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.10.0', 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -370,7 +371,7 @@ def remote_cover(url):
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.9.0', 'Accept': 'image/jpeg,image/png,image/webp'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.10.0', 'Accept': 'image/jpeg,image/png,image/webp'})
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):
@@ -457,6 +458,13 @@ class Handler(SimpleHTTPRequestHandler):
         if not self.authorized(admin=path in ('/api/settings', '/api/users')):
             return
         try:
+            if path == '/api/connections':
+                return self.reply(connections.state(DATA, self.user['id']))
+            if path == '/api/connections/summary':
+                return self.reply(connections.summary(DATA, self.user['id']))
+            if path == '/api/profiles':
+                params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                return self.reply(connections.search(DATA, self.user['id'], params.get('code', [''])[0]))
             with connect() as db:
                 if path == '/api/state':
                     return self.reply(state(db))
@@ -497,6 +505,8 @@ class Handler(SimpleHTTPRequestHandler):
                 self.wfile.write(body)
                 return
             return self.reply({'error': 'Endereço não encontrado.'}, 404)
+        except PermissionError as error:
+            self.reply({'error': str(error)}, 429)
         except ValueError as error:
             self.reply({'error': str(error)}, 400)
         except Exception:
@@ -527,6 +537,15 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.auth_action(path, raw)
             if not self.authorized(admin=path == '/api/settings' or path.startswith('/api/users')):
                 return
+            if path == '/api/connections/requests' and self.command == 'POST':
+                return self.reply(connections.request_follow(DATA, self.user['id'], raw.get('code')))
+            connection_match = re.fullmatch(r'/api/connections/requests/(\d{1,18})', path)
+            if connection_match and self.command == 'PUT':
+                return self.reply(connections.respond(DATA, self.user['id'], int(connection_match[1]), raw.get('action')))
+            if path in ('/api/connections/following', '/api/connections/followers') and self.command == 'DELETE':
+                return self.reply(connections.remove(DATA, self.user['id'], raw.get('code'), follower=path.endswith('/followers')))
+            if path == '/api/connections/notifications/read' and self.command == 'POST':
+                return self.reply(connections.mark_read(DATA, self.user['id']))
             if path == '/api/users' and self.command == 'POST':
                 return self.reply(accounts.create_user(DATA, raw))
             user_match = re.fullmatch(r'/api/users/(\d+)', path)
@@ -733,6 +752,8 @@ class Handler(SimpleHTTPRequestHandler):
                     db.execute("UPDATE works SET base_status=COALESCE(base_status, 'quero-assistir') WHERE id=?", (record_id,))
                 db.commit()
                 return self.reply({'id': int(record_id)})
+        except connections.Forbidden as error:
+            self.reply({'error': str(error)}, 403)
         except sqlite3.IntegrityError:
             self.reply({'error': 'Registro ou usuário já cadastrado, ou referência inválida.'}, 409)
         except PermissionError as error:

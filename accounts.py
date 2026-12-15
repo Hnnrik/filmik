@@ -42,6 +42,13 @@ def init(root):
         CREATE TABLE IF NOT EXISTS login_attempts (key TEXT PRIMARY KEY,count INTEGER NOT NULL,started INTEGER NOT NULL);
         ''')
         db.execute('BEGIN IMMEDIATE')
+        if 'profile_code' not in {row['name'] for row in db.execute('PRAGMA table_info(users)')}:
+            db.execute('ALTER TABLE users ADD COLUMN profile_code TEXT')
+        db.execute('CREATE UNIQUE INDEX IF NOT EXISTS users_profile_code ON users(profile_code)')
+        for row in db.execute("SELECT id FROM users WHERE profile_code IS NULL OR profile_code='' ").fetchall():
+            db.execute('UPDATE users SET profile_code=? WHERE id=?', (new_profile_code(db), row['id']))
+        from connections import init_schema
+        init_schema(db)
         if not db.execute('SELECT 1 FROM users LIMIT 1').fetchone() and not db.execute("SELECT 1 FROM auth_meta WHERE key='setup_hash'").fetchone():
             code = secrets.token_urlsafe(24)
             # Local-only bootstrap code: never returned by the HTTP API or printed in logs.
@@ -89,7 +96,15 @@ def username(value):
 
 
 def public(user):
-    return {key: user[key] for key in ('id', 'username', 'display_name', 'role', 'active')}
+    return {key: user[key] for key in ('id', 'username', 'display_name', 'role', 'active', 'profile_code')}
+
+
+def new_profile_code(db):
+    for _ in range(100):
+        code = ''.join(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ23456789') for _ in range(8))
+        if not db.execute('SELECT 1 FROM users WHERE profile_code=?', (code,)).fetchone():
+            return code
+    raise ValueError('Não foi possível gerar o código de perfil. Tente novamente.')
 
 
 def profile(raw):
@@ -158,7 +173,7 @@ def setup(root, raw, ip):
             db.commit()
             raise ValueError('Código de configuração inválido.')
         encoded = password_hash(raw.get('password'))
-        user_id = db.execute('INSERT INTO users(username,display_name,password_hash,role,legacy_library) VALUES (?,?,?,?,1)', (name, display, encoded, 'admin')).lastrowid
+        user_id = db.execute('INSERT INTO users(username,display_name,password_hash,role,legacy_library,profile_code) VALUES (?,?,?,?,1,?)', (name, display, encoded, 'admin', new_profile_code(db))).lastrowid
         db.execute("DELETE FROM auth_meta WHERE key='setup_hash'")
         token = issue(db, user_id)
         user = dict(db.execute('SELECT * FROM users WHERE id=?', (user_id,)).fetchone())
@@ -201,7 +216,8 @@ def create_user(root, raw):
     name, display, role = profile(raw)
     encoded = password_hash(raw.get('password'))
     with connect(root) as db:
-        user_id = db.execute('INSERT INTO users(username,display_name,password_hash,role) VALUES (?,?,?,?)', (name, display, encoded, role)).lastrowid
+        db.execute('BEGIN IMMEDIATE')
+        user_id = db.execute('INSERT INTO users(username,display_name,password_hash,role,profile_code) VALUES (?,?,?,?,?)', (name, display, encoded, role, new_profile_code(db))).lastrowid
         return public(db.execute('SELECT * FROM users WHERE id=?', (user_id,)).fetchone())
 
 
