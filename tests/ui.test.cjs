@@ -33,6 +33,10 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
     else if(url==='/api/connections/summary')result={unread_count:social.unread_count};
     else if(url==='/api/connections')result=structuredClone(social);
     else if(url.startsWith('/api/profiles?code='))result={profile:foundProfile,relationship:authOptions.relationship||'none'};
+    else if(url.startsWith('/api/profiles/')){
+      if(authOptions.sharedError)return {ok:false,status:403,json:async()=>({error:authOptions.sharedError})};
+      result=authOptions.sharedProfile||{profile:foundProfile,works:[],sessions:[],recommendations:[]};
+    }
     else if(url==='/api/connections/requests'){social.outgoing.push({id:99,profile:foundProfile});result={id:99,status:'pending'};}
     else if(url.startsWith('/api/connections/requests/')){
       const id=Number(url.split('/').at(-1));const item=social.incoming.find(item=>item.id===id);
@@ -71,6 +75,33 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
   const submit=s=>$(s).dispatchEvent(new win.Event('submit',{bubbles:true,cancelable:true}));
   return {dom,win,state,requests,$,input,submit};
 }
+
+test('perfil seguido mostra filmes e comentários corretos com IDs iguais aos da própria biblioteca',async t=>{
+  const profile={display_name:'Conexão',profile_code:'JKLMNPQR'};
+  const film={...work(1,'Filme da conexão','Ação','','concluido'),synopsis:'Sinopse da conexão'};
+  const sharedProfile={profile,works:[film],recommendations:[film,{...work(8,'Livro recomendado','',''),kind:'livro'}],sessions:[{id:1,work_id:1,date:'2026-12-08',rating:4,status:'concluido',comment:'Comentário da conexão <img src=x onerror=alert(1)>'}]};
+  const x=await setup('conexoes',[],{role:'user',connections:{following:[profile]},sharedProfile,sessions:[{id:1,work_id:1,date:'2026-12-08',rating:1,comment:'Comentário só meu'}]});t.after(()=>x.dom.window.close());
+  await until(()=>x.$('.profile-link'));x.$('.profile-link').click();await until(()=>x.$('#profile-films'));
+  assert.equal(x.$('#add-work').hidden,true);assert.match(x.$('#shared-collection').textContent,/Filme da conexão/);assert.match(x.$('#shared-collection .rating').textContent,/4\/5/);
+  assert.equal(x.$('#page [data-work]'),null);assert.equal(x.$('#page [data-recommend]'),null);assert.doesNotMatch(x.$('#page').textContent,/Favoritos|Rever/);
+  x.$('[data-shared-work="1"]').click();assert.match(x.$('#modal-body').textContent,/Comentário da conexão/);assert.doesNotMatch(x.$('#modal-body').textContent,/Comentário só meu/);assert.equal(x.$('#modal-body img'),null);assert.equal(x.$('#modal-body [data-edit-session]'),null);assert.equal(x.$('#log-work'),null);
+  x.$('#close-modal').click();x.$('#profile-recommendations').click();assert.match(x.$('#shared-collection').textContent,/Livro recomendado/);
+  x.input('#profile-filter','Livro');assert.equal(x.win.document.querySelectorAll('[data-shared-work]').length,1);
+  x.win.location.hash='biblioteca';await until(()=>x.$('#collection'));assert.equal(x.$('#add-work').hidden,false);assert.match(x.$('#collection').textContent,/Filme de ação/);
+});
+
+test('busca permite abrir perfil apenas de quem já é seguido e acesso negado mostra mensagem',async t=>{
+  const x=await setup('conexoes',[],{relationship:'following',sharedError:'Seu acesso a este perfil foi removido.'});t.after(()=>x.dom.window.close());
+  x.input('#profile-search-code','JKLM-NPQR');x.submit('#profile-search-form');await until(()=>x.$('#profile-result .profile-link'));
+  x.$('#profile-result .profile-link').click();await until(()=>x.$('#page h1').textContent==='Perfil indisponível');
+  assert.equal(x.$('#shared-collection'),null);assert.match(x.$('#page').textContent,/acesso.*removido/);
+});
+
+test('perfil vazio mantém somente as abas Filmes e Recomendados por mim',async t=>{
+  const x=await setup('perfil/JKLMNPQR');t.after(()=>x.dom.window.close());await until(()=>x.$('#profile-films'));
+  assert.equal(x.win.document.querySelectorAll('#page .tabs button').length,2);assert.match(x.$('#shared-collection').textContent,/Nenhum filme/);
+  x.$('#profile-recommendations').click();assert.match(x.$('#shared-collection').textContent,/Nenhuma recomendação/);
+});
 
 test('usuário padrão encontra perfil pelo código e envia pedido sem seguir automaticamente',async t=>{
   const x=await setup('conexoes',[],{role:'user'});t.after(()=>x.dom.window.close());await until(()=>x.$('#my-profile-code')?.value==='ABCD-EFGH');

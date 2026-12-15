@@ -274,9 +274,50 @@ def state(db):
     return dict(works=works, sessions=sessions, categories=catalog_names(db, 'category'), lists=catalog_names(db, 'list'))
 
 
+def shared_profile(target, cover_name=None):
+    """Whitelist for approved followers. No library context switch or write access."""
+    library=accounts.library(DATA,target)
+    database=library/'filmik.sqlite3'
+    result={'profile':connections.profile(target),'works':[],'sessions':[],'recommendations':[]}
+    if not database.is_file():
+        return None if cover_name else result
+    fields=('id','title','kind','year','genres','synopsis','status','runtime','creator')
+    with closing(sqlite3.connect(database.resolve().as_uri()+'?mode=ro',uri=True,timeout=20)) as db:
+        db.row_factory=sqlite3.Row
+        rows=db.execute('SELECT '+','.join(fields)+',cover,lists FROM works ORDER BY created_at DESC,id DESC').fetchall()
+        film_ids=set()
+        for row in rows:
+            recommended=any(tag_key(name.strip())==tag_key(RECOMMENDATIONS) for name in (row['lists'] or '').split(',') if name.strip())
+            if row['kind']!='filme' and not recommended:
+                continue
+            valid_cover=re.fullmatch(r'/covers/([a-f0-9]{64}\.(?:jpg|png|webp))',row['cover'] or '')
+            if cover_name:
+                if valid_cover and valid_cover[1]==cover_name:
+                    cover=library/'covers'/cover_name
+                    if cover.is_file() and not cover.is_symlink() and not (library/'covers').is_symlink():
+                        return cover
+                continue
+            work={key:row[key] for key in fields}
+            work['cover']=f"/api/profiles/{target['profile_code']}/covers/{valid_cover[1]}" if valid_cover else ''
+            if row['kind']=='filme':
+                film_ids.add(row['id'])
+                result['works'].append(work)
+            if recommended:
+                result['recommendations'].append(work)
+        if cover_name:
+            return None
+        for row in db.execute('SELECT id,work_id,date,rating,comment,status FROM sessions ORDER BY date DESC,id DESC'):
+            if row['work_id'] in film_ids:
+                entry=dict(row)
+                if entry['rating'] is not None:
+                    entry['rating']/=2
+                result['sessions'].append(entry)
+    return result
+
+
 def fetch_json(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.10.0', 'Content-Type': 'application/json', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.11.0', 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -371,7 +412,7 @@ def remote_cover(url):
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.10.0', 'Accept': 'image/jpeg,image/png,image/webp'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.11.0', 'Accept': 'image/jpeg,image/png,image/webp'})
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):
@@ -465,6 +506,21 @@ class Handler(SimpleHTTPRequestHandler):
             if path == '/api/profiles':
                 params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                 return self.reply(connections.search(DATA, self.user['id'], params.get('code', [''])[0]))
+            shared_match=re.fullmatch(r'/api/profiles/([^/]+)(?:/covers/([a-f0-9]{64}\.(?:jpg|png|webp)))?',path)
+            if shared_match:
+                target=connections.view_target(DATA,self.user['id'],shared_match[1])
+                shared=shared_profile(target,shared_match[2])
+                if shared_match[2]:
+                    if shared is None:
+                        return self.reply({'error':'Capa não encontrada.'},404)
+                    body=shared.read_bytes()
+                    self.send_response(200)
+                    self.send_header('Content-Type',{'.jpg':'image/jpeg','.png':'image/png','.webp':'image/webp'}[shared.suffix])
+                    self.send_header('Content-Length',str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                return self.reply(shared)
             with connect() as db:
                 if path == '/api/state':
                     return self.reply(state(db))
@@ -505,6 +561,8 @@ class Handler(SimpleHTTPRequestHandler):
                 self.wfile.write(body)
                 return
             return self.reply({'error': 'Endereço não encontrado.'}, 404)
+        except connections.Forbidden as error:
+            self.reply({'error': str(error)}, 403)
         except PermissionError as error:
             self.reply({'error': str(error)}, 429)
         except ValueError as error:

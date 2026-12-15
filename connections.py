@@ -42,6 +42,14 @@ def profile(row):
     return {key:row[key] for key in ('display_name','profile_code')}
 
 
+def view_target(root, user_id, supplied):
+    with accounts.connect(root) as db:
+        target=db.execute('SELECT id,display_name,profile_code,legacy_library FROM users WHERE profile_code=? AND active=1',(code(supplied),)).fetchone()
+        if not target or (target['id']!=user_id and not db.execute('SELECT 1 FROM follows WHERE follower_id=? AND following_id=?',(user_id,target['id'])).fetchone()):
+            raise Forbidden('Este perfil só está disponível após seu pedido para seguir ser aceito.')
+        return dict(target)
+
+
 def find(db, supplied):
     row=db.execute('SELECT id,display_name,profile_code FROM users WHERE profile_code=? AND active=1', (code(supplied),)).fetchone()
     if not row:

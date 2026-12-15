@@ -6,7 +6,7 @@ Aplicação pessoal de filmes, séries, animes, livros, jogos, músicas e álbun
 
 Para a instalação na conta **Hnnrik**, siga [INSTALAR-NO-UMBREL.md](INSTALAR-NO-UMBREL.md). A raiz deste projeto já contém a loja e o workflow manual de publicação, configurados para `Hnnrik/filmik`. Os endereços só estarão disponíveis depois de publicar o repositório e a imagem. As instruções genéricas abaixo também permitem adaptar para outras contas.
 
-**Versão 0.10.0:** códigos curtos de perfil, busca por código, pedidos para seguir com aprovação, notificações internas, seguidos e seguidores. As bibliotecas continuam privadas. Veja [ATUALIZAR-0.10.0.md](ATUALIZAR-0.10.0.md).
+**Versão 0.11.0:** seguidores aprovados podem consultar filmes, comentários das sessões de filmes e a lista Recomendados por mim no perfil seguido. As demais listas ficam privadas. Veja [ATUALIZAR-0.11.0.md](ATUALIZAR-0.11.0.md).
 
 ## O que está implementado
 
@@ -69,15 +69,15 @@ A integração segue o [modelo oficial de loja comunitária](https://github.com/
 2. Publique uma imagem Docker com suporte ARM64 no seu registry. Em um computador com Docker Buildx, autentique-se no registry e execute, substituindo `SEU_USUARIO` pelo usuário real em minúsculas:
 
 ```sh
-docker buildx build --platform linux/arm64,linux/amd64 -t ghcr.io/SEU_USUARIO/filmik:0.10.0 --push .
+docker buildx build --platform linux/arm64,linux/amd64 -t ghcr.io/SEU_USUARIO/filmik:0.11.0 --push .
 ```
 
-Alternativamente, no próprio Raspberry, `docker build -t ghcr.io/SEU_USUARIO/filmik:0.10.0 .` e `docker push ghcr.io/SEU_USUARIO/filmik:0.10.0` publicam uma imagem ARM64. A imagem deve ficar pública para o Umbrel baixá-la sem credenciais adicionais. Tokens do registry ficam no login Docker, nunca no código ou nos arquivos da loja.
+Alternativamente, no próprio Raspberry, `docker build -t ghcr.io/SEU_USUARIO/filmik:0.11.0 .` e `docker push ghcr.io/SEU_USUARIO/filmik:0.11.0` publicam uma imagem ARM64. A imagem deve ficar pública para o Umbrel baixá-la sem credenciais adicionais. Tokens do registry ficam no login Docker, nunca no código ou nos arquivos da loja.
 
 3. Gere a loja, substituindo os exemplos pelos endereços reais:
 
 ```sh
-python prepare_umbrel.py --repo https://github.com/SEU_USUARIO/filmik-apps --image ghcr.io/SEU_USUARIO/filmik:0.10.0
+python prepare_umbrel.py --repo https://github.com/SEU_USUARIO/filmik-apps --image ghcr.io/SEU_USUARIO/filmik:0.11.0
 ```
 
 4. Publique **o conteúdo** de `umbrel-store/` na raiz da branch `main` do repositório da loja. Sua estrutura será:
@@ -101,7 +101,7 @@ Se já estiver usando a instalação Docker independente, exporte um backup e pa
 
 O TMDB requer **API Read Access Token**, disponível em https://www.themoviedb.org/settings/api. Salve-o em Configurações. Também pode usar a variável de ambiente `TMDB_TOKEN`, com prioridade sobre o valor salvo. O cadastro manual e as consultas públicas de animes não exigem token. As APIs podem impor limites ou ficar indisponíveis; isso não impede o acesso às obras e capas já salvas.
 
-As resenhas são texto simples. Não há sincronização de contas AniList/Trakt, compartilhamento de bibliotecas entre contas ou streaming de filmes. O Intencine registra o que você assiste.
+As resenhas são texto simples. Seguidores aprovados podem consultar filmes, comentários de sessões de filmes e Recomendados por mim. As demais listas e as obras de outros tipos fora dos recomendados permanecem privadas. Não há sincronização de contas AniList/Trakt ou streaming de filmes. O Intencine registra o que você assiste.
 
 This product uses the TMDB API but is not endorsed or certified by TMDB. Metadados e imagens pertencem às respectivas fontes e titulares. Revise as regras de atribuição do TMDB antes de distribuir o aplicativo publicamente, incluindo o uso do logotipo aprovado.
 
