@@ -3,6 +3,7 @@ import json
 import unittest
 import urllib.error
 import urllib.request
+import accounts
 import server
 import test_filmik as fixtures
 
@@ -122,6 +123,7 @@ class SharedProfileTests(unittest.TestCase):
         self.request('/api/connections/following','DELETE',{'code':self.owner['profile_code']})
         self.assertEqual(self.request(self.url_profile)[0],403)
         self.cookie=self.owner_cookie
+        with accounts.connect(server.DATA) as db:db.execute('UPDATE follow_requests SET updated_at=0')
         self.request('/api/connections/requests','POST',{'code':self.person['profile_code']})
         incoming=self.request('/api/connections')[1]['outgoing'][0]['id']
         self.cookie=self.viewer_cookie
@@ -131,3 +133,20 @@ class SharedProfileTests(unittest.TestCase):
         self.assertEqual(self.request(profile_url)[0],200)
         self.request('/api/users/'+str(self.person['id']),'PUT',{'active':False})
         self.assertEqual(self.request(profile_url)[0],403)
+
+    def test_recipient_can_view_sender_profile_after_acceptance_and_removal_blocks_both(self):
+        self.work(kind='filme',title='Filme do dono',lists='Lista privada do dono')
+        self.viewer()
+        self.work(kind='filme',title='Filme do amigo',lists='Lista privada do amigo')
+        self.approve()
+        self.assertEqual(self.request(self.url_profile)[1]['works'][0]['title'],'Filme do dono')
+        self.cookie=self.owner_cookie
+        friend_url='/api/profiles/'+self.person['profile_code']
+        status,shared=self.request(friend_url)
+        self.assertEqual(status,200,shared)
+        self.assertEqual(shared['works'][0]['title'],'Filme do amigo')
+        self.assertNotIn('Lista privada do amigo',json.dumps(shared))
+        self.request('/api/connections/friends','DELETE',{'code':self.person['profile_code']})
+        self.assertEqual(self.request(friend_url)[0],403)
+        self.cookie=self.viewer_cookie
+        self.assertEqual(self.request(self.url_profile)[0],403)

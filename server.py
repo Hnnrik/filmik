@@ -275,7 +275,7 @@ def state(db):
 
 
 def shared_profile(target, cover_name=None):
-    """Whitelist for approved followers. No library context switch or write access."""
+    """Whitelist for friends. No library context switch or write access."""
     library=accounts.library(DATA,target)
     database=library/'filmik.sqlite3'
     result={'profile':connections.profile(target),'works':[],'sessions':[],'recommendations':[]}
@@ -317,7 +317,7 @@ def shared_profile(target, cover_name=None):
 
 def fetch_json(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.11.0', 'Content-Type': 'application/json', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.12.0', 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -412,7 +412,7 @@ def remote_cover(url):
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.11.0', 'Accept': 'image/jpeg,image/png,image/webp'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.12.0', 'Accept': 'image/jpeg,image/png,image/webp'})
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):
@@ -600,7 +600,7 @@ class Handler(SimpleHTTPRequestHandler):
             connection_match = re.fullmatch(r'/api/connections/requests/(\d{1,18})', path)
             if connection_match and self.command == 'PUT':
                 return self.reply(connections.respond(DATA, self.user['id'], int(connection_match[1]), raw.get('action')))
-            if path in ('/api/connections/following', '/api/connections/followers') and self.command == 'DELETE':
+            if path in ('/api/connections/friends', '/api/connections/following', '/api/connections/followers') and self.command == 'DELETE':
                 return self.reply(connections.remove(DATA, self.user['id'], raw.get('code'), follower=path.endswith('/followers')))
             if path == '/api/connections/notifications/read' and self.command == 'POST':
                 return self.reply(connections.mark_read(DATA, self.user['id']))

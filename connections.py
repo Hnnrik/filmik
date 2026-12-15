@@ -27,6 +27,14 @@ def init_schema(db):
         'CREATE INDEX IF NOT EXISTS notifications_owner ON notifications(user_id,read_at)',
     ):
         db.execute(sql)
+    # Old opposite-direction requests are obsolete once the pair is friends.
+    now=int(time.time())
+    db.execute("""UPDATE follow_requests SET status='cancelled',updated_at=?
+      WHERE status='pending' AND EXISTS (SELECT 1 FROM follows f WHERE
+      (f.follower_id=sender_id AND f.following_id=recipient_id) OR
+      (f.follower_id=recipient_id AND f.following_id=sender_id))""",(now,))
+    db.execute("""UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE kind='request'
+      AND request_id IN (SELECT id FROM follow_requests WHERE status!='pending')""",(now,))
 
 
 def code(value):
@@ -42,11 +50,15 @@ def profile(row):
     return {key:row[key] for key in ('display_name','profile_code')}
 
 
+def are_friends(db, first, second):
+    return bool(db.execute('SELECT 1 FROM follows WHERE (follower_id=? AND following_id=?) OR (follower_id=? AND following_id=?)', (first,second,second,first)).fetchone())
+
+
 def view_target(root, user_id, supplied):
     with accounts.connect(root) as db:
         target=db.execute('SELECT id,display_name,profile_code,legacy_library FROM users WHERE profile_code=? AND active=1',(code(supplied),)).fetchone()
-        if not target or (target['id']!=user_id and not db.execute('SELECT 1 FROM follows WHERE follower_id=? AND following_id=?',(user_id,target['id'])).fetchone()):
-            raise Forbidden('Este perfil só está disponível após seu pedido para seguir ser aceito.')
+        if not target or (target['id']!=user_id and not are_friends(db,user_id,target['id'])):
+            raise Forbidden('Este perfil só está disponível para amigos com pedido aceito.')
         return dict(target)
 
 
@@ -72,10 +84,12 @@ def search(root, user_id, supplied):
         relationship='none'
         if target['id']==user_id:
             relationship='self'
-        elif db.execute('SELECT 1 FROM follows WHERE follower_id=? AND following_id=?',(user_id,target['id'])).fetchone():
-            relationship='following'
+        elif are_friends(db,user_id,target['id']):
+            relationship='friend'
         elif db.execute("SELECT 1 FROM follow_requests WHERE sender_id=? AND recipient_id=? AND status='pending'",(user_id,target['id'])).fetchone():
             relationship='pending'
+        elif db.execute("SELECT 1 FROM follow_requests WHERE sender_id=? AND recipient_id=? AND status='pending'",(target['id'],user_id)).fetchone():
+            relationship='incoming'
         return {'profile':profile(target),'relationship':relationship}
 
 
@@ -96,7 +110,8 @@ def state(root, user_id):
         def people(column, other):
             return [profile(row) for row in db.execute(f'SELECT u.display_name,u.profile_code FROM follows f JOIN users u ON u.id=f.{other} WHERE f.{column}=? AND u.active=1 ORDER BY u.display_name,u.id',(user_id,))]
         notes=[{'id':row['id'],'kind':row['kind'],'request_status':row['status'],'profile':profile(row),'created_at':row['created_at'],'read':row['read_at'] is not None} for row in db.execute('SELECT n.id,n.kind,n.created_at,n.read_at,u.display_name,u.profile_code,r.status FROM notifications n JOIN users u ON u.id=n.actor_id JOIN follow_requests r ON r.id=n.request_id WHERE n.user_id=? AND u.active=1 ORDER BY n.id DESC LIMIT 50',(user_id,))]
-        return {'profile':profile(me),'incoming':requests('recipient_id','sender_id'),'outgoing':requests('sender_id','recipient_id'),'following':people('follower_id','following_id'),'followers':people('following_id','follower_id'),'notifications':notes,'unread_count':unread(db,user_id)}
+        friends=[profile(row) for row in db.execute('SELECT DISTINCT u.id,u.display_name,u.profile_code FROM follows f JOIN users u ON (f.follower_id=? AND u.id=f.following_id) OR (f.following_id=? AND u.id=f.follower_id) WHERE u.active=1 ORDER BY u.display_name,u.id',(user_id,user_id))]
+        return {'profile':profile(me),'friends':friends,'incoming':requests('recipient_id','sender_id'),'outgoing':requests('sender_id','recipient_id'),'following':people('follower_id','following_id'),'followers':people('following_id','follower_id'),'notifications':notes,'unread_count':unread(db,user_id)}
 
 
 def request_follow(root, user_id, supplied):
@@ -105,14 +120,17 @@ def request_follow(root, user_id, supplied):
         db.execute('BEGIN IMMEDIATE')
         target=find(db,supplied)
         if target['id']==user_id:
-            raise ValueError('Você não pode seguir o próprio perfil.')
-        if db.execute('SELECT 1 FROM follows WHERE follower_id=? AND following_id=?',(user_id,target['id'])).fetchone():
-            raise ValueError('Você já segue este perfil.')
+            raise ValueError('Você não pode adicionar o próprio perfil como amigo.')
+        if are_friends(db,user_id,target['id']):
+            raise ValueError('Vocês já são amigos.')
         old=db.execute('SELECT * FROM follow_requests WHERE sender_id=? AND recipient_id=?',(user_id,target['id'])).fetchone()
         if old and old['status']=='pending':
             return {'id':old['id'],'status':'pending'}
+        reverse=db.execute('SELECT * FROM follow_requests WHERE sender_id=? AND recipient_id=?',(target['id'],user_id)).fetchone()
+        if reverse and reverse['status']=='pending':
+            raise ValueError('Esta pessoa já enviou um pedido de amizade. Responda em Pedidos recebidos.')
         now=int(time.time())
-        if old and now-old['updated_at']<300:
+        if any(row and now-row['updated_at']<300 for row in (old,reverse)):
             raise ValueError('Aguarde cinco minutos antes de solicitar novamente a este perfil.')
         if old:
             request_id=old['id']
@@ -142,7 +160,9 @@ def respond(root, user_id, request_id, action):
         db.execute('UPDATE follow_requests SET status=?,updated_at=? WHERE id=?',(status,now,request_id))
         db.execute("UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE request_id=? AND kind='request'",(now,request_id))
         if action=='accept':
-            db.execute('INSERT INTO follows VALUES (?,?,?)',(request['sender_id'],request['recipient_id'],now))
+            db.execute('INSERT OR IGNORE INTO follows VALUES (?,?,?)',(request['sender_id'],request['recipient_id'],now))
+            db.execute("UPDATE follow_requests SET status='cancelled',updated_at=? WHERE sender_id=? AND recipient_id=? AND status='pending'",(now,request['recipient_id'],request['sender_id']))
+            db.execute("UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE kind='request' AND request_id IN (SELECT id FROM follow_requests WHERE sender_id=? AND recipient_id=? AND status='cancelled')",(now,request['recipient_id'],request['sender_id']))
             db.execute("INSERT INTO notifications(user_id,actor_id,request_id,kind,created_at) VALUES (?,?,?,'accepted',?)",(request['sender_id'],user_id,request_id,now))
         return {'ok':True,'status':status}
 
@@ -151,9 +171,11 @@ def remove(root, user_id, supplied, follower=False):
     with accounts.connect(root) as db:
         db.execute('BEGIN IMMEDIATE')
         target=find(db,supplied)
-        sender,recipient=(target['id'],user_id) if follower else (user_id,target['id'])
-        db.execute('DELETE FROM follows WHERE follower_id=? AND following_id=?',(sender,recipient))
-        db.execute("UPDATE follow_requests SET status='cancelled',updated_at=? WHERE sender_id=? AND recipient_id=? AND status='accepted'",(int(time.time()),sender,recipient))
+        pair=(user_id,target['id'],target['id'],user_id)
+        db.execute('DELETE FROM follows WHERE (follower_id=? AND following_id=?) OR (follower_id=? AND following_id=?)',pair)
+        now=int(time.time())
+        db.execute("UPDATE follow_requests SET status='cancelled',updated_at=? WHERE ((sender_id=? AND recipient_id=?) OR (sender_id=? AND recipient_id=?)) AND status IN ('accepted','pending')",(now,*pair))
+        db.execute("UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE kind='request' AND request_id IN (SELECT id FROM follow_requests WHERE (sender_id=? AND recipient_id=?) OR (sender_id=? AND recipient_id=?))",(now,*pair))
         return {'ok':True}
 
 

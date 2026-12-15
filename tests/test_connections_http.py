@@ -70,7 +70,7 @@ class ConnectionTests(unittest.TestCase):
             self.assertEqual(self.request(route,authenticated=False)[0],401)
         self.assertEqual(self.request('/api/connections/requests','POST',{'code':code},authenticated=False)[0],401)
 
-    def test_acceptance_creates_one_way_follow_and_notifications_without_sharing_library(self):
+    def test_acceptance_creates_friendship_for_both_accounts_without_merging_libraries(self):
         friend=self.friend();admin_cookie=self.cookie
         work_id=self.work(title='Obra privada do dono')
         request_id=self.send(friend)
@@ -81,7 +81,12 @@ class ConnectionTests(unittest.TestCase):
         self.assertEqual(len(incoming['incoming']),1)
         self.assertEqual(incoming['unread_count'],1)
         self.assertEqual(len(incoming['notifications']),1)
+        owner=incoming['incoming'][0]['profile']
+        self.assertEqual(self.request('/api/profiles?code='+owner['profile_code'])[1]['relationship'],'incoming')
+        self.assertEqual(self.request('/api/connections/requests','POST',{'code':owner['profile_code']})[0],400)
         self.assertEqual(self.request('/api/connections/requests/'+str(request_id),'PUT',{'action':'accept'})[0],200)
+        self.assertEqual(self.state()['friends'],[owner])
+        self.assertEqual(self.request('/api/profiles?code='+owner['profile_code'])[1]['relationship'],'friend')
         self.assertEqual(self.state()['following'],[])
         self.assertEqual(len(self.state()['followers']),1)
         self.assertEqual(self.request('/api/state')[1]['works'],[])
@@ -91,6 +96,8 @@ class ConnectionTests(unittest.TestCase):
         self.cookie=admin_cookie
         state=self.state()
         self.assertEqual(state['following'],[{'display_name':friend['display_name'],'profile_code':friend['profile_code']}])
+        self.assertEqual(state['friends'],state['following'])
+        self.assertEqual(self.request('/api/profiles?code='+friend['profile_code'])[1]['relationship'],'friend')
         self.assertEqual(state['unread_count'],1)
         self.assertEqual(state['notifications'][0]['kind'],'accepted')
         self.assertEqual(self.request('/api/connections/requests/'+str(request_id),'PUT',{'action':'accept'})[0],403)
@@ -173,3 +180,37 @@ class ConnectionTests(unittest.TestCase):
         self.cookie=admin_cookie
         self.assertEqual(len(self.state()['following']),1)
         self.assertEqual(self.request('/api/connections/requests','POST',{'code':friend['profile_code']},headers={})[0],403)
+
+    def test_legacy_links_become_unique_friends_and_either_person_can_remove_both_directions(self):
+        friend=self.friend();admin_cookie=self.cookie
+        # Existing installations may have one or two directed rows for the same pair.
+        with accounts.connect(server.DATA) as db:
+            db.execute('INSERT INTO follows VALUES (1,?,0)',(friend['id'],))
+            db.execute('INSERT INTO follows VALUES (?,1,0)',(friend['id'],))
+            db.execute("INSERT INTO follow_requests(sender_id,recipient_id,status,created_at,updated_at) VALUES (?,1,'pending',0,0)",(friend['id'],))
+        accounts.init(server.DATA)
+        self.assertEqual(len(self.state()['friends']),1)
+        self.assertEqual(self.state()['incoming'],[])
+        self.login('amigo')
+        self.assertEqual(len(self.state()['friends']),1)
+        self.assertEqual(self.state()['outgoing'],[])
+        self.request('/api/connections/friends','DELETE',{'code':self.state()['friends'][0]['profile_code']})
+        self.assertEqual(self.state()['friends'],[])
+        self.cookie=admin_cookie
+        self.assertEqual(self.state()['friends'],[])
+        self.assertEqual(self.request('/api/profiles/'+friend['profile_code'])[0],403)
+
+    def test_crossed_legacy_requests_close_on_accept_and_cannot_restore_removed_friendship(self):
+        friend=self.friend();admin_cookie=self.cookie
+        first=self.send(friend)
+        with accounts.connect(server.DATA) as db:
+            reverse=db.execute("INSERT INTO follow_requests(sender_id,recipient_id,status,created_at,updated_at) VALUES (?,1,'pending',0,0)",(friend['id'],)).lastrowid
+        self.login('amigo')
+        self.request('/api/connections/requests/'+str(first),'PUT',{'action':'accept'})
+        self.assertEqual(len(self.state()['friends']),1)
+        self.assertEqual(self.state()['outgoing'],[])
+        self.cookie=admin_cookie
+        self.assertEqual(self.request('/api/connections/requests/'+str(reverse),'PUT',{'action':'accept'})[0],400)
+        self.request('/api/connections/friends','DELETE',{'code':friend['profile_code']})
+        self.assertEqual(self.request('/api/connections/requests/'+str(reverse),'PUT',{'action':'accept'})[0],400)
+        self.assertEqual(self.state()['friends'],[])

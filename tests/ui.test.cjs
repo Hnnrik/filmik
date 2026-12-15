@@ -19,7 +19,7 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
   state.works.push(...extraWorks);
   state.sessions.push(...(authOptions.sessions||[]));
   let user=authOptions.anonymous?null:{id:1,username:'admin',display_name:'Administrador',role:authOptions.role||'admin',active:1,profile_code:'ABCDEFGH'};
-  const social={profile:{display_name:'Administrador',profile_code:'ABCDEFGH'},incoming:[],outgoing:[],following:[],followers:[],notifications:[],unread_count:0,...authOptions.connections};
+  const social={profile:{display_name:'Administrador',profile_code:'ABCDEFGH'},incoming:[],outgoing:[],friends:[],following:[],followers:[],notifications:[],unread_count:0,...authOptions.connections};
   const foundProfile=authOptions.profile||{display_name:'Amigo',profile_code:'JKLMNPQR'};
   const settings={};
   const requests=[];
@@ -40,10 +40,11 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
     else if(url==='/api/connections/requests'){social.outgoing.push({id:99,profile:foundProfile});result={id:99,status:'pending'};}
     else if(url.startsWith('/api/connections/requests/')){
       const id=Number(url.split('/').at(-1));const item=social.incoming.find(item=>item.id===id);
-      if(body.action==='accept'&&item)social.followers.push(item.profile);
+      if(body.action==='accept'&&item)social.friends.push(item.profile);
       social.incoming=social.incoming.filter(item=>item.id!==id);social.outgoing=social.outgoing.filter(item=>item.id!==id);result={ok:true};
     }
     else if(url==='/api/connections/notifications/read'){social.unread_count=0;social.notifications.forEach(note=>note.read=true);result={ok:true};}
+    else if(url==='/api/connections/friends'){social.friends=social.friends.filter(profile=>profile.profile_code!==body.code);result={ok:true};}
     else if(url==='/api/connections/following'){social.following=social.following.filter(profile=>profile.profile_code!==body.code);result={ok:true};}
     else if(url==='/api/connections/followers'){social.followers=social.followers.filter(profile=>profile.profile_code!==body.code);result={ok:true};}
     else if(url==='/api/settings'){if(body)Object.assign(settings,body);result={tmdb_configured:!!settings.tmdb_token,igdb_configured:!!(settings.igdb_client_id&&settings.igdb_client_secret)};}
@@ -80,7 +81,7 @@ test('perfil seguido mostra filmes e comentários corretos com IDs iguais aos da
   const profile={display_name:'Conexão',profile_code:'JKLMNPQR'};
   const film={...work(1,'Filme da conexão','Ação','','concluido'),synopsis:'Sinopse da conexão'};
   const sharedProfile={profile,works:[film],recommendations:[film,{...work(8,'Livro recomendado','',''),kind:'livro'}],sessions:[{id:1,work_id:1,date:'2026-12-08',rating:4,status:'concluido',comment:'Comentário da conexão <img src=x onerror=alert(1)>'}]};
-  const x=await setup('conexoes',[],{role:'user',connections:{following:[profile]},sharedProfile,sessions:[{id:1,work_id:1,date:'2026-12-08',rating:1,comment:'Comentário só meu'}]});t.after(()=>x.dom.window.close());
+  const x=await setup('conexoes',[],{role:'user',connections:{friends:[profile]},sharedProfile,sessions:[{id:1,work_id:1,date:'2026-12-08',rating:1,comment:'Comentário só meu'}]});t.after(()=>x.dom.window.close());
   await until(()=>x.$('.profile-link'));x.$('.profile-link').click();await until(()=>x.$('#profile-films'));
   assert.equal(x.$('#add-work').hidden,true);assert.match(x.$('#shared-collection').textContent,/Filme da conexão/);assert.match(x.$('#shared-collection .rating').textContent,/4\/5/);
   assert.equal(x.$('#page [data-work]'),null);assert.equal(x.$('#page [data-recommend]'),null);assert.doesNotMatch(x.$('#page').textContent,/Favoritos|Rever/);
@@ -91,7 +92,7 @@ test('perfil seguido mostra filmes e comentários corretos com IDs iguais aos da
 });
 
 test('busca permite abrir perfil apenas de quem já é seguido e acesso negado mostra mensagem',async t=>{
-  const x=await setup('conexoes',[],{relationship:'following',sharedError:'Seu acesso a este perfil foi removido.'});t.after(()=>x.dom.window.close());
+  const x=await setup('conexoes',[],{relationship:'friend',sharedError:'Seu acesso a este perfil foi removido.'});t.after(()=>x.dom.window.close());
   x.input('#profile-search-code','JKLM-NPQR');x.submit('#profile-search-form');await until(()=>x.$('#profile-result .profile-link'));
   x.$('#profile-result .profile-link').click();await until(()=>x.$('#page h1').textContent==='Perfil indisponível');
   assert.equal(x.$('#shared-collection'),null);assert.match(x.$('#page').textContent,/acesso.*removido/);
@@ -103,13 +104,13 @@ test('perfil vazio mantém somente as abas Filmes e Recomendados por mim',async 
   x.$('#profile-recommendations').click();assert.match(x.$('#shared-collection').textContent,/Nenhuma recomendação/);
 });
 
-test('usuário padrão encontra perfil pelo código e envia pedido sem seguir automaticamente',async t=>{
+test('usuário padrão encontra perfil e envia pedido sem criar amizade antes do aceite',async t=>{
   const x=await setup('conexoes',[],{role:'user'});t.after(()=>x.dom.window.close());await until(()=>x.$('#my-profile-code')?.value==='ABCD-EFGH');
   x.input('#profile-search-code','JKLM-NPQR');x.submit('#profile-search-form');await until(()=>x.$('#request-connection'));
-  assert.match(x.$('#profile-result').textContent,/Amigo/);x.$('#request-connection').click();await until(()=>x.$('#profile-result').textContent.includes('Pedido enviado'));
+  assert.match(x.$('#profile-result').textContent,/Amigo/);assert.equal(x.$('#request-connection').textContent,'Adicionar amigo');x.$('#request-connection').click();await until(()=>x.$('#profile-result').textContent.includes('Pedido de amizade enviado'));
   assert.ok(x.requests.some(request=>request.url==='/api/connections/requests'&&request.body.code==='JKLMNPQR'));
   await until(()=>x.$('[data-connection-action="cancel"]'));
-  assert.match(x.$('#connections-overview').textContent,/Seguidos \(0\)/);assert.ok(!x.requests.some(request=>request.url==='/api/users'||request.url==='/api/settings'));
+  assert.match(x.$('#connections-overview').textContent,/Amigos \(0\)/);assert.ok(!x.requests.some(request=>request.url==='/api/users'||request.url==='/api/settings'));
   x.$('[data-connection-action="cancel"]').click();await until(()=>!x.$('[data-connection-action="cancel"]'));
 });
 
@@ -117,19 +118,30 @@ test('pedidos recebidos podem ser aceitos e notificações marcadas como lidas',
   const profile={display_name:'Amigo',profile_code:'JKLMNPQR'};
   const x=await setup('conexoes',[],{connections:{incoming:[{id:4,profile}],unread_count:1,notifications:[{id:1,kind:'request',request_status:'pending',profile,created_at:1700000000,read:false}]}});t.after(()=>x.dom.window.close());
   await until(()=>x.$('[data-connection-action="accept"]'));assert.equal(x.$('#connections-badge').hidden,false);assert.equal(x.$('#connections-badge').textContent,'1');
-  x.$('[data-connection-action="accept"]').click();await until(()=>x.$('[data-remove-connection="followers"]'));
+  x.$('[data-connection-action="accept"]').click();await until(()=>x.$('[data-remove-connection="friends"]'));
+  assert.equal(x.$('.profile-link').getAttribute('href'),'#perfil/JKLMNPQR');
+  assert.doesNotMatch(x.$('#page').textContent,/Seguidores|Seguidos|seguir você|Deixar de seguir/);
   assert.ok(x.requests.some(request=>request.url==='/api/connections/requests/4'&&request.body.action==='accept'));
-  x.$('#read-connections').click();await until(()=>x.$('#connections-badge').hidden);assert.match(x.$('#connections-overview').textContent,/Seguidores \(1\)/);
-  x.$('[data-remove-connection="followers"]').click();await until(()=>!x.$('[data-remove-connection="followers"]'));
+  x.$('#read-connections').click();await until(()=>x.$('#connections-badge').hidden);assert.match(x.$('#connections-overview').textContent,/Amigos \(1\)/);
+  x.$('[data-remove-connection="friends"]').click();await until(()=>!x.$('[data-remove-connection="friends"]'));
 });
 
-test('conexões permitem recusar, deixar de seguir e escapam nomes de perfil',async t=>{
+test('amizades permitem recusar, remover amigo e escapam nomes de perfil',async t=>{
   const profile={display_name:'<img src=x onerror=alert(1)>',profile_code:'JKLMNPQR'};
-  const x=await setup('conexoes',[],{profile,connections:{incoming:[{id:7,profile}],following:[profile]}});t.after(()=>x.dom.window.close());
+  const x=await setup('conexoes',[],{profile,connections:{incoming:[{id:7,profile}],friends:[profile]}});t.after(()=>x.dom.window.close());
   await until(()=>x.$('[data-connection-action="reject"]'));assert.equal(x.$('#connections-overview img'),null);
   x.$('[data-connection-action="reject"]').click();await until(()=>!x.$('[data-connection-action="reject"]'));
-  x.$('[data-remove-connection="following"]').click();await until(()=>!x.$('[data-remove-connection="following"]'));
+  x.$('[data-remove-connection="friends"]').click();await until(()=>!x.$('[data-remove-connection="friends"]'));
   x.input('#profile-search-code','JKLM-NPQR');x.submit('#profile-search-form');await until(()=>x.$('#request-connection'));assert.equal(x.$('#profile-result img'),null);assert.match(x.$('#profile-result').textContent,/<img/);
+});
+
+test('pedido recebido aparece na busca sem oferecer outro pedido de amizade',async t=>{
+  const profile={display_name:'Amigo',profile_code:'JKLMNPQR'};
+  const x=await setup('conexoes',[],{relationship:'incoming',connections:{incoming:[{id:8,profile}]}});t.after(()=>x.dom.window.close());
+  x.input('#profile-search-code','JKLM-NPQR');x.submit('#profile-search-form');await until(()=>x.$('#profile-result').textContent.includes('Pedidos recebidos'));
+  assert.equal(x.$('#request-connection'),null);assert.equal(x.$('.profile-link'),null);
+  x.$('[data-connection-action="accept"]').click();await until(()=>x.$('.profile-link'));x.$('.profile-link').click();await until(()=>x.$('#profile-films'));
+  assert.match(x.$('#page h1').textContent,/Perfil de Amigo/);
 });
 
 test('estatísticas da biblioteca acompanham tipo, gênero, busca e status, incluindo as notas',async t=>{
