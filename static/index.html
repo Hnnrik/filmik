@@ -6,7 +6,7 @@
   <title>Intencine · Seu universo em cena</title><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css">
   <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
   <meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Intencine"><meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <script src="/auth.js" defer></script><script src="/app.js" defer></script><script src="/pwa.js" defer></script>
+  <script src="/auth.js" defer></script><script src="/clubs.js" defer></script><script src="/app.js" defer></script><script src="/pwa.js" defer></script>
 </head>
 <body class="auth-screen">
   <aside class="sidebar">
@@ -14,6 +14,7 @@
     <p class="eyebrow">SEU UNIVERSO EM CENA</p>
     <nav aria-label="Principal">
       <a href="#feed" data-nav="feed"><span>◉</span> Feed</a>
+      <a href="#clubes" data-nav="clubes"><span>♧</span> Clubes <b id="clubs-badge" class="notification-badge" aria-label="Convites para clubes" hidden>0</b></a>
       <a href="#grafo" data-nav="grafo"><span>⌘</span> Em comum</a>
       <a href="#indicacoes" data-nav="indicacoes"><span>↗</span> Indicações <b id="recommendations-badge" class="notification-badge" aria-label="Recomendações pendentes" hidden>0</b></a>
       <a href="#biblioteca" data-nav="biblioteca"><span>▦</span> Biblioteca</a>

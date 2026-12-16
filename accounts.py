@@ -53,6 +53,8 @@ def init(root):
         init_schema(db)
         from direct_recommendations import init_schema as init_recommendations
         init_recommendations(db)
+        from clubs import init_schema as init_clubs
+        init_clubs(db)
         if not db.execute('SELECT 1 FROM users LIMIT 1').fetchone() and not db.execute("SELECT 1 FROM auth_meta WHERE key='setup_hash'").fetchone():
             code = secrets.token_urlsafe(24)
             # Local-only bootstrap code: never returned by the HTTP API or printed in logs.

@@ -24,6 +24,7 @@ import activity
 import feed_social
 import social_graph
 import shared_media
+import clubs
 import direct_recommendations
 import catalogs
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -39,7 +40,7 @@ EXTRA_COLUMNS = {'creator': 'TEXT DEFAULT ""', 'publisher': 'TEXT DEFAULT ""', '
                  'edition': 'TEXT DEFAULT ""', 'platform': 'TEXT DEFAULT ""', 'album_title': 'TEXT DEFAULT ""',
                  'total_pages': 'INTEGER DEFAULT 0', 'total_tracks': 'INTEGER DEFAULT 0', 'duration_seconds': 'INTEGER DEFAULT 0', 'tracklist': 'TEXT DEFAULT ""'}
 FIELDS += tuple(EXTRA_COLUMNS)
-PUBLIC_FILES = frozenset(('/', '/index.html', '/style.css', '/fonts.css', '/app.js', '/auth.js', '/icon.svg', '/pwa.js', '/sw.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/icon-maskable-512.png', '/icons/apple-touch-icon.png'))
+PUBLIC_FILES = frozenset(('/', '/index.html', '/style.css', '/fonts.css', '/app.js', '/auth.js', '/clubs.js', '/icon.svg', '/pwa.js', '/sw.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/icon-maskable-512.png', '/icons/apple-touch-icon.png'))
 
 
 _library = ContextVar('filmik_library', default=None)
@@ -116,6 +117,7 @@ def init_db():
             db.execute('ALTER TABLE works ADD COLUMN base_status TEXT')
         db.execute('UPDATE works SET base_status=status WHERE base_status IS NULL')
         activity.init_schema(db)
+        clubs.init_library(db)
         seed_categories(db)
         # Register legacy comma-separated values, preserving existing works and sessions.
         for row in db.execute('SELECT id, genres, lists FROM works').fetchall():
@@ -268,6 +270,9 @@ def sync_status(db, work_id):
 def state(db):
     works = [dict(r) for r in db.execute('SELECT * FROM works ORDER BY created_at DESC, id DESC')]
     sessions = [dict(r) for r in db.execute('SELECT * FROM sessions ORDER BY date DESC, id DESC')]
+    for session in sessions:
+        ids=clubs.session_links(db,session['id'])
+        if ids:session['club_round_ids']=ids
     # Keep the legacy database scale; API and UI use 0–5, including old sessions.
     for session in sessions:
         if session['rating'] is not None:
@@ -321,6 +326,8 @@ def shared_profile(target, cover_name=None, viewer_id=None, viewer_library=None,
         session_fields='id,work_id,date,rating,comment,status,season,episode_start,episode_end,unit_start,unit_end,duration_minutes,rewatch,'+spoiler_field
         if reveal_session_id is not None:
             row=db.execute('SELECT '+session_fields+' FROM sessions WHERE id=?',(reveal_session_id,)).fetchone()
+            if row and viewer_id!=target['id'] and clubs.locked(DATA,clubs.session_links(db,row['id'])):
+                raise connections.Forbidden('Esta sessão aguarda a data e a conclusão de todos no clube.')
             return {'id':row['id'],'comment':row['comment']} if row and row['work_id'] in works_by_id else None
         progress=viewer_progress if viewer_progress is not None else spoilers.Progress(viewer_library/'filmik.sqlite3') if viewer_id!=target['id'] and viewer_library else None
         session_where='' if scope_session_ids is None else ' WHERE id IN ('+','.join('?' for _ in scope_session_ids)+')'
@@ -338,6 +345,8 @@ def shared_profile(target, cover_name=None, viewer_id=None, viewer_library=None,
             entry['spoiler_hidden']=hidden
             if hidden:
                 entry['comment']=None
+            if viewer_id!=target['id'] and clubs.locked(DATA,clubs.session_links(db,row['id'])):
+                entry.update(comment=None,rating=None,club_locked=True,spoiler_hidden=False)
             result['sessions'].append(entry)
     return result
 
@@ -371,7 +380,7 @@ def friends_feed(viewer_id,viewer_library,cursor=None,limit=20,own=False):
 
 def fetch_json(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.21.0', 'Content-Type': 'application/json', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.22.0', 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -466,7 +475,7 @@ def remote_cover(url):
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.21.0', 'Accept': 'image/jpeg,image/png,image/webp'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.22.0', 'Accept': 'image/jpeg,image/png,image/webp'})
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):
@@ -488,6 +497,16 @@ def _source_cover(db, work):
         result = fetch_json('https://graphql.anilist.co', {'query': 'query($id:Int){Media(id:$id,type:ANIME){coverImage{large}}}', 'variables': {'id': int(work['source_id'])}})
         return ((result.get('data') or {}).get('Media') or {}).get('coverImage', {}).get('large', '')
     raise ValueError('Esta obra não tem referência de catálogo. Envie uma imagem na ficha.')
+
+
+def copy_club_art(cover):
+    if not re.fullmatch(r'/covers/[a-f0-9]{64}\.(?:jpg|png|webp)',cover):return ''
+    file=data_dir()/'covers'/Path(cover).name
+    if not file.is_file() or file.is_symlink() or file.parent.is_symlink() or file.stat().st_size>5*1024*1024:return ''
+    content=file.read_bytes()
+    if hashlib.sha256(content).hexdigest()!=file.stem:return ''
+    folder=DATA/'club-covers';folder.mkdir(exist_ok=True)
+    (folder/file.name).write_bytes(content);return file.name
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -553,6 +572,30 @@ class Handler(SimpleHTTPRequestHandler):
         if not self.authorized(admin=path in ('/api/settings', '/api/users') or path.startswith('/api/admin/')):
             return
         try:
+            if path=='/api/clubs':return self.reply(clubs.list_clubs(DATA,self.user['id']))
+            if path=='/api/clubs/summary':
+                with accounts.connect(DATA) as db:
+                    count=db.execute("SELECT COUNT(*) FROM club_members m JOIN clubs c ON c.id=m.club_id WHERE m.user_id=? AND m.status='invited' AND c.archived=0",(self.user['id'],)).fetchone()[0]
+                return self.reply({'pending_count':count})
+            club_match=re.fullmatch(r'/api/clubs/([1-9][0-9]{0,17})',path)
+            if club_match:
+                query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query);before=int(query.get('before',[str(2**63-1)])[0])
+                if not 0<before<2**63:raise ValueError('Página inválida.')
+                return self.reply(clubs.detail(DATA,self.user['id'],int(club_match[1]),before))
+            club_round_match=re.fullmatch(r'/api/clubs/([1-9][0-9]{0,17})/rounds/([1-9][0-9]{0,17})(?:/(cover|sessions))?',path)
+            if club_round_match:
+                club_id,round_id=int(club_round_match[1]),int(club_round_match[2]);part=club_round_match[3]
+                if part=='cover':
+                    file=clubs.round_cover(DATA,self.user['id'],club_id,round_id)
+                    if not file:return self.reply({'error':'Capa não encontrada.'},404)
+                    content=file.read_bytes();self.send_response(200);self.send_header('Content-Type',self.guess_type(str(file)));self.send_header('Content-Length',str(len(content)));self.end_headers();self.wfile.write(content);return
+                if part=='sessions':
+                    value=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('before',[''])[0]
+                    if len(value)>256:raise ValueError('Página inválida.')
+                    return self.reply(clubs.notes(DATA,self.user['id'],club_id,round_id,json.loads(value) if value else None))
+                with accounts.connect(DATA) as db:
+                    clubs.require_member(db,club_id,self.user['id']);row=clubs.get_round(db,club_id,round_id)
+                    return self.reply(clubs.round_public(db,row,self.user['id']))
             if path=='/api/social/graph':
                 return self.reply(social_graph.build(DATA,self.user['id'],data_dir(),urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)))
             if path=='/api/recommendations':
@@ -694,6 +737,42 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.auth_action(path, raw)
             if not self.authorized(admin=path == '/api/settings' or path.startswith('/api/users') or path.startswith('/api/admin/')):
                 return
+            if path=='/api/clubs' and self.command=='POST':
+                with connect() as db:
+                    clubs.source_work(db,raw);clubs.release_date(raw)
+                    result=clubs.create(DATA,self.user['id'],raw)
+                    round_result=clubs.start_round(DATA,self.user['id'],result['id'],raw,db,copy_club_art)
+                    clubs.prepare(DATA,self.user['id'],result['id'],round_result['id'],db,clean_work,register_tags,save_cover)
+                return self.reply(result)
+            club_action=re.fullmatch(r'/api/clubs/([1-9][0-9]{0,17})/(members|membership|rounds|archive)',path)
+            if club_action:
+                club_id=int(club_action[1]);action=club_action[2]
+                if action=='members' and self.command=='POST':return self.reply(clubs.invite(DATA,self.user['id'],club_id,raw.get('code')))
+                if action=='members' and self.command=='DELETE':return self.reply(clubs.leave(DATA,self.user['id'],club_id,raw.get('code')))
+                if action=='membership' and self.command=='DELETE':return self.reply(clubs.leave(DATA,self.user['id'],club_id))
+                if action=='membership' and self.command=='POST':
+                    if raw.get('action') not in ('accept','decline'):raise ValueError('Resposta inválida.')
+                    result=clubs.answer(DATA,self.user['id'],club_id,raw['action']=='accept')
+                    if raw['action']=='accept':
+                        info=clubs.detail(DATA,self.user['id'],club_id)
+                        if info['rounds'] and info['rounds'][0]['participating']:
+                            with connect() as db:clubs.prepare(DATA,self.user['id'],club_id,info['rounds'][0]['id'],db,clean_work,register_tags,save_cover)
+                    return self.reply(result)
+                if action=='rounds' and self.command=='POST':
+                    with connect() as db:
+                        result=clubs.start_round(DATA,self.user['id'],club_id,raw,db,copy_club_art)
+                        clubs.prepare(DATA,self.user['id'],club_id,result['id'],db,clean_work,register_tags,save_cover)
+                    return self.reply(result)
+                if action=='archive' and self.command=='PUT':return self.reply(clubs.archive(DATA,self.user['id'],club_id))
+                return self.reply({'error':'Método inválido.'},405)
+            round_action=re.fullmatch(r'/api/clubs/([1-9][0-9]{0,17})/rounds/([1-9][0-9]{0,17})/(prepare|complete)',path)
+            if round_action:
+                club_id,round_id=int(round_action[1]),int(round_action[2])
+                if round_action[3]=='complete' and self.command=='PUT':return self.reply(clubs.set_completed(DATA,self.user['id'],club_id,round_id,raw.get('completed')))
+                if round_action[3]=='prepare' and self.command=='POST':
+                    with connect() as db:result=clubs.prepare(DATA,self.user['id'],club_id,round_id,db,clean_work,register_tags,save_cover)
+                    return self.reply(result)
+                return self.reply({'error':'Método inválido.'},405)
             if path=='/api/recommendations' and self.command=='POST':
                 work_id=number(raw.get('work_id'),'Obra',1,2**31,integer=True)
                 with connect() as db:
@@ -852,6 +931,8 @@ class Handler(SimpleHTTPRequestHandler):
                     if any(value not in STATUSES for value in base_statuses.values()):
                         raise ValueError('Status original da obra inválido.')
                     sessions = [clean_session(s, raw.get('rating_scale', 10)) for s in raw['sessions']]
+                    for original in raw['sessions']:
+                        clubs.validate_links(DATA,self.user['id'],original.get('club_round_ids',[]))
                     covers = raw.get('covers', {})
                     if not isinstance(covers, dict):
                         raise ValueError('Capas inválidas.')
@@ -874,8 +955,9 @@ class Handler(SimpleHTTPRequestHandler):
                         w['lists'] = register_tags(db, 'list', w['lists'])
                         db.execute(f"INSERT INTO works (id,{','.join(FIELDS)}) VALUES ({','.join('?' for _ in range(len(FIELDS)+1))})", [work_id, *w.values()])
                         db.execute('UPDATE works SET base_status=? WHERE id=?', (base_statuses[work_id], work_id))
-                    for s in sessions:
-                        db.execute(f"INSERT INTO sessions ({','.join(s)}) VALUES ({','.join('?' for _ in s)})", list(s.values()))
+                    for s,original in zip(sessions,raw['sessions']):
+                        restored_id=db.execute(f"INSERT INTO sessions ({','.join(s)}) VALUES ({','.join('?' for _ in s)})", list(s.values())).lastrowid
+                        for round_id in original.get('club_round_ids',[]):db.execute('INSERT OR IGNORE INTO club_session_rounds VALUES (?,?)',(restored_id,round_id))
                     for work_id, _ in works:
                         sync_status(db, work_id)
                     activity.backfill(db)
@@ -918,10 +1000,13 @@ class Handler(SimpleHTTPRequestHandler):
                     values['lists'] = register_tags(db, 'list', values['lists'])
                 if table == 'sessions' and 'recommendation_id' in raw:
                     direct_recommendations.validate_session(DATA,self.user['id'],raw['recommendation_id'],values['work_id'])
+                if table=='sessions' and old_session and clubs.session_links(db,int(record_id)) and old_session['work_id']!=values['work_id']:
+                    raise ValueError('Uma sessão vinculada a um clube não pode mudar de obra.')
                 if table == 'sessions':
                     work = db.execute('SELECT * FROM works WHERE id=?', (values['work_id'],)).fetchone()
                     if not work:
                         raise ValueError('Obra não encontrada.')
+                    if 'club_round_id' in raw:clubs.validate_session(DATA,self.user['id'],raw['club_round_id'],dict(work))
                     if old_session and 'contains_spoiler' not in raw:
                         values['contains_spoiler']=old_session['contains_spoiler']
                     if values['status'] is None:
@@ -944,7 +1029,10 @@ class Handler(SimpleHTTPRequestHandler):
                     if table=='works':
                         media_admin.created(db,record_id)
                         activity.record(db,'work',record_id,status=values['status'])
+                club_round_ids=[]
                 if table == 'sessions':
+                    existing_rounds=clubs.session_links(db,int(record_id))
+                    club_round_ids=clubs.record_session(DATA,self.user['id'],db,int(record_id),values['work_id'],values['status'],existing_rounds+([raw['club_round_id']] if 'club_round_id' in raw else []),auto=old_session is None)
                     activity.record(db,'session',record_id,work_id=values['work_id'])
                     sync_status(db, values['work_id'])
                     if old_session and old_session['work_id'] != values['work_id']:
@@ -952,6 +1040,8 @@ class Handler(SimpleHTTPRequestHandler):
                 else:
                     db.execute("UPDATE works SET base_status=COALESCE(base_status, 'quero-assistir') WHERE id=?", (record_id,))
                 db.commit()
+                if table=='sessions' and values['status']=='concluido' and club_round_ids:
+                    clubs.complete_from_session(DATA,self.user['id'],club_round_ids)
                 if table=='sessions' and 'recommendation_id' in raw:
                     direct_recommendations.complete(DATA,self.user['id'],raw['recommendation_id'],values['work_id'])
                 return self.reply({'id': int(record_id)})

@@ -174,10 +174,10 @@ function paintConnectionBadge(count){
   badge.textContent=connectionUnread>99?'99+':String(connectionUnread);badge.hidden=!connectionUnread;
 }
 function paintMediaReviewBadge(count){const badge=$('#media-review-badge');mediaReviewPending=Number(count)||0;if(badge){badge.textContent=mediaReviewPending>99?'99+':String(mediaReviewPending);badge.hidden=!mediaReviewPending;}}
-function stopConnectionNotifications(){clearInterval(connectionTimer);connectionTimer=null;paintConnectionBadge(0);paintMediaReviewBadge(0);const recBadge=$('#recommendations-badge');if(recBadge)recBadge.hidden=true;}
+function stopConnectionNotifications(){clearInterval(connectionTimer);connectionTimer=null;paintConnectionBadge(0);paintMediaReviewBadge(0);const recBadge=$('#recommendations-badge');if(recBadge)recBadge.hidden=true;const clubBadge=$('#clubs-badge');if(clubBadge)clubBadge.hidden=true;}
 async function refreshConnectionNotifications(){
   if(!currentUser||connectionPolling)return;connectionPolling=true;
-  try{const result=await api('connections/summary');const changed=connectionUnread!==result.unread_count;paintConnectionBadge(result.unread_count);if(changed&&$('#connections-overview'))await loadConnectionsPanels();if(currentUser?.role==='admin'){const media=await api('admin/media/summary');const mediaChanged=mediaReviewPending!==media.pending_count;paintMediaReviewBadge(media.pending_count);if(mediaChanged&&$('#media-review-queue'))await loadMediaReviewQueue();}}catch{}finally{connectionPolling=false;refreshRecommendationBadge();}
+  try{const result=await api('connections/summary');const changed=connectionUnread!==result.unread_count;paintConnectionBadge(result.unread_count);if(changed&&$('#connections-overview'))await loadConnectionsPanels();if(currentUser?.role==='admin'){const media=await api('admin/media/summary');const mediaChanged=mediaReviewPending!==media.pending_count;paintMediaReviewBadge(media.pending_count);if(mediaChanged&&$('#media-review-queue'))await loadMediaReviewQueue();}}catch{}finally{connectionPolling=false;refreshRecommendationBadge();refreshClubsBadge();}
 }
 function startConnectionNotifications(){
   stopConnectionNotifications();refreshConnectionNotifications();
@@ -275,6 +275,7 @@ async function openMediaReview(item){
   });};
 }
 function sharedSessionComment(session){
+  if(session.club_locked)return '<div class="shared-session-comment"><p class="spoiler-warning">Sessão de clube: notas e comentários aguardam a data e a conclusão de todos.</p></div>';
   const badge=session.contains_spoiler?'<span class="pill">Contém spoiler</span>':'';
   if(session.spoiler_hidden)return `<div class="shared-session-comment">${badge}<div class="spoiler-warning"><p>Comentário oculto: você ainda não registrou a conclusão desta obra ou não chegou ao episódio desta sessão.</p><button type="button" class="secondary" data-reveal-spoiler="${session.id}">Ver comentário com spoiler</button></div></div>`;
   return `<div class="shared-session-comment">${badge}${session.comment?`<p class="review">${esc(session.comment)}</p>`:'<p class="subtle">Sem comentário nesta sessão.</p>'}</div>`;

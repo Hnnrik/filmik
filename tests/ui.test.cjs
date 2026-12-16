@@ -33,6 +33,7 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
   const mediaReviews=structuredClone(authOptions.mediaReviews||[]);
   const feedSocial=structuredClone(authOptions.feedSocial||{likes:0,liked:false,comments:[],next_before:null});
   const directRecs=structuredClone(authOptions.directRecs||[]);
+  const clubList=structuredClone(authOptions.clubList||[]),clubInfo=structuredClone(authOptions.clubInfo||null);
   const settings={};
   const requests=[];
   win.fetch=async(url,options={})=>{
@@ -51,6 +52,19 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
       if(url.endsWith('/reveal')){const c=feedSocial.comments.find(c=>c.id===body.id);c.text='Revelação <script>segura</script>';c.spoiler_hidden=false;}
       result=structuredClone(feedSocial);
     }
+    else if(url==='/api/clubs/summary')result={pending_count:clubList.filter(c=>c.status==='invited').length};
+    else if(url==='/api/clubs'&&options.method==='POST')result={id:1};
+    else if(url==='/api/clubs')result={items:structuredClone(clubList)};
+    else if(/^\/api\/clubs\/\d+(?:\?before=.*)?$/.test(url))result=structuredClone(clubInfo);
+    else if(/^\/api\/clubs\/\d+\/rounds\/\d+\/prepare$/.test(url))result={work_id:1};
+    else if(/^\/api\/clubs\/\d+\/rounds\/\d+\/complete$/.test(url)){
+      const round=clubInfo.rounds.find(r=>r.id===Number(url.split('/')[5]));round.completed=body.completed;round.participants.find(p=>p.is_me).completed=body.completed;if(authOptions.clubReleaseOnComplete)round.released=body.completed;result={ok:true};
+    }
+    else if(/^\/api\/clubs\/\d+\/rounds\/\d+\/sessions/.test(url))result={items:structuredClone(authOptions.clubNotes||[]),next_before:null};
+    else if(/^\/api\/clubs\/\d+\/rounds\/\d+$/.test(url))result=structuredClone(clubInfo.rounds.find(r=>r.id===Number(url.split('/')[5])));
+    else if(/^\/api\/clubs\/\d+\/rounds$/.test(url))result={id:2};
+    else if(/^\/api\/clubs\/\d+\/membership$/.test(url)){const entry=clubList.find(c=>c.id===Number(url.split('/')[3]));if(entry)entry.status=body?.action==='accept'?'member':'declined';result={ok:true};}
+    else if(/^\/api\/clubs\/\d+\/(members|archive)$/.test(url))result={ok:true};
     else if(url.startsWith('/api/social/graph?'))result=structuredClone(authOptions.graphResult||{items:[],friends:[],genres:[],shown_friends:[],limited:false});
     else if(url==='/api/recommendations/summary')result={pending_count:directRecs.filter(i=>i.status==='pending').length};
     else if(url==='/api/recommendations'&&options.method==='POST')result={id:1};
@@ -117,7 +131,7 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
     else throw new Error('Requête inattendue: '+url);
     return {ok:true,json:async()=>result};
   };
-  win.eval(fs.readFileSync(path.join(root,'static/auth.js'),'utf8')+'\n'+fs.readFileSync(path.join(root,'static/app.js'),'utf8'));
+  win.eval(fs.readFileSync(path.join(root,'static/auth.js'),'utf8')+'\n'+fs.readFileSync(path.join(root,'static/clubs.js'),'utf8')+'\n'+fs.readFileSync(path.join(root,'static/app.js'),'utf8'));
   await until(()=>win.document.querySelector('#page h1'));
   const $=s=>win.document.querySelector(s);
   const input=(s,value)=>{$(s).value=value;$(s).dispatchEvent(new win.Event('input',{bubbles:true}));};
@@ -689,4 +703,39 @@ test('ficha compartilhada do grafo adiciona obra com um clique e permite abrir a
  assert.ok(x.requests.some(r=>r.url==='/api/profiles/JKLMNPQR/works/40/add'&&r.method==='POST'));
  assert.equal(x.state.works.filter(w=>w.title==='Livro do amigo').length,1);assert.equal(x.state.works.at(-1).status,'quero-assistir');
  x.$('#add-shared-work').click();assert.ok(x.$('#log-work'));assert.match(x.$('#modal-body').textContent,/Livro do amigo/);
+});
+
+function clubFixture(released=false){
+ const me={display_name:'Administrador',profile_code:'ABCDEFGH',is_me:true,completed:false};const friend={display_name:'Amigo',profile_code:'JKLMNPQR',is_me:false,completed:false};
+ return {club:{id:1,name:'Clube de teste',description:'Vamos juntos',archived:false,is_owner:true},members:[{...me,status:'member'},{...friend,status:'member'}],rounds:[{id:11,number:1,release_date:'2026-12-20',released,work:{title:'Filme do clube',kind:'filme',year:2020,genres:'Ação',synopsis:'Uma obra'},participants:[me,friend],participating:true,work_id:1,completed:false}],current_round_id:11,can_start_round:released,next_before:null};
+}
+test('clubes criam primeira rodada com obra da biblioteca e data',async t=>{
+ const x=await setup('clubes',[],{clubInfo:clubFixture()});t.after(()=>x.dom.window.close());await until(()=>x.$('#new-club'));
+ x.$('#new-club').click();x.$('#f-name').value='Clube da galera';x.$('#f-release_date').value='2027-01-01';
+ x.$('#club-form').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));await until(()=>x.requests.some(r=>r.url==='/api/clubs'&&r.method==='POST'));
+ const request=x.requests.find(r=>r.url==='/api/clubs'&&r.method==='POST');assert.equal(request.body.name,'Clube da galera');assert.equal(request.body.work_id,1);assert.equal(request.body.release_date,'2027-01-01');
+});
+test('convite de clube é aceito e abre grupo com obra preparada',async t=>{
+ const info=clubFixture();info.club.is_owner=false;
+ const x=await setup('clubes',[],{clubInfo:info,clubList:[{id:1,name:'Clube de teste',description:'Vamos juntos',owner:{display_name:'Amigo'},status:'invited',archived:false,work_title:'Filme do clube',release_date:'2026-12-20'}]});t.after(()=>x.dom.window.close());await until(()=>x.$('[data-club-answer="accept"]'));
+ x.$('[data-club-answer="accept"]').click();await until(()=>x.$('#club-session'));
+ assert.ok(x.requests.some(r=>r.url==='/api/clubs/1/membership'&&r.body.action==='accept'));
+ assert.ok(x.requests.some(r=>r.url==='/api/clubs/1/rounds/11/prepare'&&r.method==='POST'));assert.equal(x.$('#club-notes').disabled,true);assert.equal(x.$('#club-new-round').disabled,true);
+});
+test('sessão de clube usa formulário existente com vínculo da rodada',async t=>{
+ const x=await setup('clubes/1',[],{clubInfo:clubFixture()});t.after(()=>x.dom.window.close());await until(()=>x.$('#club-session'));
+ x.$('#club-session').click();assert.equal(x.$('#session-work').disabled,true);assert.match(x.$('#session-form').textContent,/notas e comentários ficam ocultos/);
+ x.$('#session-status').value='concluido';x.$('#session-form').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));await until(()=>x.requests.some(r=>r.url==='/api/sessions'));
+ assert.equal(x.requests.find(r=>r.url==='/api/sessions').body.club_round_id,11);
+});
+test('clube bloqueado não carrega opiniões e liberado mostra sessões',async t=>{
+ const hidden=await setup('clubes/1',[],{clubInfo:clubFixture(false),clubNotes:[{comment:'NÃO MOSTRAR'}]});t.after(()=>hidden.dom.window.close());await until(()=>hidden.$('#club-notes'));
+ assert.equal(hidden.$('#club-notes').disabled,true);assert.doesNotMatch(hidden.$('#page').textContent,/NÃO MOSTRAR/);assert.equal(hidden.requests.filter(r=>r.url.endsWith('/sessions')).length,0);
+ const open=await setup('clubes/1',[],{clubInfo:clubFixture(true),clubNotes:[{id:1,author:{display_name:'Amigo'},date:'2026-12-16',rating:4,comment:'Ótima obra <script>literal</script>',status:'concluido'}]});t.after(()=>open.dom.window.close());await until(()=>open.$('#club-notes'));
+ open.$('#club-notes').click();await until(()=>open.$('#club-notes-list').textContent.includes('Ótima obra'));assert.equal(open.$('#club-notes-list script'),null);
+});
+test('sessão de clube bloqueada no perfil não oferece revelação',async t=>{
+ const shared={profile:{display_name:'Amigo',profile_code:'JKLMNPQR'},works:[work(1,'Obra','','')],sessions:[{id:1,work_id:1,date:'2026-12-16',comment:null,rating:null,club_locked:true,spoiler_hidden:false,contains_spoiler:true}],recommendations:[]};
+ const x=await setup('perfil/JKLMNPQR',[],{sharedProfile:shared});t.after(()=>x.dom.window.close());await until(()=>x.$('[data-shared-work]'));x.$('[data-shared-work]').click();
+ assert.match(x.$('#modal-body').textContent,/aguardam a data e a conclusão de todos/);assert.equal(x.$('[data-reveal-spoiler]'),null);
 });
