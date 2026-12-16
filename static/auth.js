@@ -1,4 +1,77 @@
 'use strict';
+async function refreshRecommendationBadge(){
+  if(!currentUser)return;try{const result=await api('recommendations/summary');const badge=$('#recommendations-badge');if(badge){badge.textContent=result.pending_count>99?'99+':String(result.pending_count);badge.hidden=!result.pending_count;}}catch{}
+}
+async function sendDirectRecommendation(work){
+  try{
+    const result=await api('connections');const friends=result.friends||[];
+    showModal('Indicar para um amigo',friends.length?`<p>Indicar <strong>${esc(work.title)}</strong>. A pessoa decide se quer adicionar à própria biblioteca.</p><form id="direct-recommend-form"><label for="direct-recipient">Amigo</label><select id="direct-recipient" name="code">${friends.map(p=>`<option value="${esc(p.profile_code)}">${esc(p.display_name)} · ${esc(formattedProfileCode(p.profile_code))}</option>`).join('')}</select><div class="actions"><button type="submit" class="primary">Enviar indicação</button></div><p class="form-message" role="alert"></p></form>`:'<p>Adicione um amigo para enviar uma indicação.</p><a class="text-link" href="#conexoes">Encontrar amigos</a>');
+    if($('#direct-recommend-form'))$('#direct-recommend-form').onsubmit=e=>{e.preventDefault();submit(e.target,async()=>{const result=await api('recommendations','POST',{work_id:work.id,code:$('#direct-recipient').value});closeModal();toast(result.existing?'Esta indicação já está pendente.':'Indicação enviada.');});};
+  }catch(error){toast(error.message);}
+}
+async function renderDirectRecommendations(){
+  $('#page').innerHTML=heading('Indicações','Recomende qualquer mídia a um amigo. As respostas ficam entre quem enviou e quem recebeu.')+'<div class="toolbar"><button id="received-recs" class="primary" type="button">Recebidas</button><button id="sent-recs" class="secondary" type="button">Enviadas</button></div><div id="direct-recommendations" aria-live="polite"></div><button id="more-recs" type="button" class="secondary" hidden>Carregar mais</button>';
+  const host=$('#direct-recommendations'),more=$('#more-recs');let sent=false,before=null,busy=false;
+  const load=async(reset=false)=>{
+    if(busy)return;busy=true;more.disabled=true;if(reset){host.innerHTML='';before=null;}
+    try{
+      const params=new URLSearchParams();if(sent)params.set('sent','1');if(before)params.set('before',before);
+      const result=await api('recommendations'+(params.size?'?'+params:''));if(!host.isConnected)return;
+      for(const item of result.items){
+        const article=document.createElement('article');article.className='feed-event';article.dataset.directRecommendation=item.id;
+        const pending=item.status==='pending';const labels={pending:'Aguardando resposta',want:'Quer conhecer',seen:'Sessão registrada',declined:'Não quer conhecer'};
+        article.innerHTML=`<p class="subtle">${sent?'Para':'De'} ${esc((sent?item.recipient:item.sender).display_name)} · ${esc(new Date(item.created_at).toLocaleDateString('pt-BR'))}</p><h2>${esc(item.work.title)}</h2><p>${esc(kinds[item.work.kind])} · ${item.work.year||'Sem ano'}</p><p class="subtle">${esc(item.work.genres)}</p><details><summary>Sinopse</summary><p class="review">${esc(item.work.synopsis||'Sem sinopse.')}</p></details><p class="pill">${esc(labels[item.status]||item.status)}</p>${item.reason?`<p class="review"><strong>Motivo:</strong> ${esc(item.reason)}</p>`:''}${!sent&&pending?'<div class="actions"><button type="button" class="primary" data-rec-action="want">Quero assistir</button><button type="button" class="secondary" data-rec-action="seen">Já assisti</button><button type="button" class="secondary" data-rec-action="decline">Não quero assistir</button></div>':''}`;
+        const verbs={livro:['Quero ler','Já li','Não quero ler'],jogo:['Quero jogar','Já joguei','Não quero jogar'],musica:['Quero ouvir','Já ouvi','Não quero ouvir'],album:['Quero ouvir','Já ouvi','Não quero ouvir']}[item.work.kind]||['Quero assistir','Já assisti','Não quero assistir'];
+        article.querySelectorAll('[data-rec-action]').forEach((button,index)=>{button.textContent=verbs[index];button.onclick=async()=>{
+          const action=button.dataset.recAction;
+          const respond=async(reason)=>{
+            const result=await api('recommendations/'+item.id+'/respond','POST',{action,...(reason?{reason}:{})});
+            if(action==='seen'&&result.status==='pending-session'){await refresh();sessionForm(null,result.work_id,item.id);}
+            else{closeModal();await renderDirectRecommendations();toast(result.already_answered?'Esta indicação já foi respondida.':'Resposta enviada.');}
+            refreshRecommendationBadge();
+          };
+          if(action==='decline'){
+            showModal('Por que não quer conhecer?',`<form id="decline-recommendation"><p>Seu motivo será compartilhado com ${esc(item.sender.display_name)}.</p><label for="decline-reason">Motivo *</label><textarea id="decline-reason" name="reason" maxlength="1000" required rows="4"></textarea><div class="actions"><button class="primary" type="submit">Enviar resposta</button></div><p class="form-message" role="alert"></p></form>`);
+            $('#decline-recommendation').onsubmit=e=>{e.preventDefault();submit(e.target,()=>respond($('#decline-reason').value.trim()));};
+          }else{button.disabled=true;try{await respond();}catch(error){toast(error.message);button.disabled=false;}}
+        };});host.append(article);
+      }
+      before=result.next_before;more.hidden=!before;if(!host.children.length)host.innerHTML=empty('Nenhuma indicação por aqui',sent?'Abra uma obra na biblioteca e use “Indicar para um amigo”.':'As indicações dos seus amigos aparecerão aqui.','');refreshRecommendationBadge();
+    }catch(error){toast(error.message);}finally{busy=false;more.disabled=false;}
+  };
+  $('#received-recs').onclick=()=>{if(busy)return;sent=false;load(true);};$('#sent-recs').onclick=()=>{if(busy)return;sent=true;load(true);};more.onclick=()=>load();await load();
+}
+const graphRelationLabels={want:'Queremos ver em comum',seen:'Já vimos em comum','friend-want':'O amigo quer ver'};
+async function renderSocialGraph(){
+  $('#page').innerHTML=heading('Em comum','Explore relações entre suas mídias e as bibliotecas dos seus amigos.')+`<form id="graph-controls" class="toolbar"><label>Relação<select name="relation"><option value="all">Todas</option>${Object.entries(graphRelationLabels).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label><label>Mídia<select name="kind"><option value="">Todas</option>${Object.entries(kinds).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select></label><label>Amigo<select name="friend"><option value="">Todos (até o limite)</option></select></label><label>Gênero<select name="genre"><option value="">Todos</option></select></label><label>Máximo de relações<select name="limit"><option>10</option><option selected>20</option><option>30</option><option>50</option></select></label><label>Máximo de amigos<select name="friends"><option>3</option><option selected>5</option><option>10</option></select></label><label><input name="group" type="checkbox" checked> Agrupar por gênero</label><button class="primary" type="submit">Atualizar grafo</button></form><p class="subtle">“Já vimos” considera obras concluídas ou com uma sessão anterior de conclusão. Cadastros manuais sem ano podem não ser reconhecidos como a mesma obra.</p><div id="social-graph" aria-live="polite"></div>`;
+  const form=$('#graph-controls'),host=$('#social-graph');let result=null,busy=false;
+  const paint=()=>{
+    if(!result||!host.isConnected)return;
+    const grouped=form.elements.group.checked;const nodes=[];const friends=new Map();const groupNodes=new Map();const links=[];
+    for(const item of result.items){
+      const code=item.friend.profile_code;if(!friends.has(code)){const node={label:item.friend.display_name,type:'friend',code};friends.set(code,node);nodes.push(node);}
+      const genre=item.work.genres.split(',').map(x=>x.trim()).find(Boolean)||'Sem gênero';
+      const key=grouped?genre+':'+item.relation:(item.node_key||code+':'+item.work.id);
+      if(!groupNodes.has(key)){const node={label:grouped?genre:item.work.title,type:'media',relation:item.relation,items:[]};groupNodes.set(key,node);nodes.push(node);}
+      const node=groupNodes.get(key);node.items.push(item);if(!links.some(l=>l.from===friends.get(code)&&l.to===node))links.push({from:friends.get(code),to:node,relation:item.relation});
+    }
+    nodes.forEach((node,i)=>{const angle=2*Math.PI*i/Math.max(nodes.length,1)-Math.PI/2;node.x=400+310*Math.cos(angle);node.y=350+270*Math.sin(angle);node.index=i;});
+    host.innerHTML=`<p>${result.items.length} relações exibidas${result.limited?' · Limite aplicado; refine os filtros para explorar mais.':''}.</p><p class="graph-legend"><span class="graph-want">● Queremos ver</span> <span class="graph-seen">● Já vimos</span> <span class="graph-friend-want">● O amigo quer ver</span></p>${nodes.length?`<div class="graph-scroll"><svg class="social-graph" viewBox="0 0 800 700" role="img" aria-label="Grafo de mídias e amigos. Use os botões abaixo para explorar os mesmos dados."><title>Relações de mídias entre amigos</title>${links.map(link=>`<line x1="${link.from.x}" y1="${link.from.y}" x2="${link.to.x}" y2="${link.to.y}" class="graph-line graph-${link.relation}"/>`).join('')}<circle cx="400" cy="350" r="28" class="graph-self"/><text x="400" y="355" text-anchor="middle">Você</text>${[...friends.values()].map(n=>`<line x1="400" y1="350" x2="${n.x}" y2="${n.y}" class="graph-self-line"/>`).join('')}${nodes.map(node=>`<g class="graph-node" data-graph-node="${node.index}" tabindex="0" role="button" aria-label="${esc(node.label)}"><title>${esc(node.label)}</title><circle cx="${node.x}" cy="${node.y}" r="${node.type==='friend'?20:14}" class="${node.type==='friend'?'graph-friend':'graph-'+node.relation}"/><text x="${node.x}" y="${node.y+34}" text-anchor="middle">${esc(Array.from(node.label).slice(0,20).join(''))}${Array.from(node.label).length>20?'…':''}${node.items&&grouped?' ('+node.items.length+')':''}</text></g>`).join('')}</svg></div><div class="graph-node-buttons">${nodes.map(node=>`<button type="button" class="secondary" data-graph-node="${node.index}">${esc(node.label)}${node.items?' · '+node.items.length:''}</button>`).join('')}</div><div id="graph-selection" class="section"></div>`:empty('Nenhuma relação encontrada','Adicione amigos e ajuste os filtros. As bibliotecas continuam individuais.','')}`;
+    const select=index=>{
+      const node=nodes[index];if(!node)return;const items=node.type==='friend'?result.items.filter(item=>item.friend.profile_code===node.code):node.items;
+      $('#graph-selection').innerHTML=`<h2>${esc(node.label)}</h2><ul class="graph-relations">${items.map(item=>`<li><strong>${esc(item.work.title)}</strong> · ${esc(kinds[item.work.kind])} · ${item.work.year||'Sem ano'}<p>${esc(graphRelationLabels[item.relation])} · <a class="text-link" href="#perfil/${encodeURIComponent(item.friend.profile_code)}">${esc(item.friend.display_name)}</a></p></li>`).join('')}</ul>`;
+    };
+    host.querySelectorAll('[data-graph-node]').forEach(button=>{button.onclick=()=>select(Number(button.dataset.graphNode));button.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select(Number(button.dataset.graphNode));}};});
+    if(nodes.length)select(nodes.findIndex(n=>n.type==='media'));
+  };
+  const load=async()=>{if(busy)return;busy=true;try{
+    const params=new URLSearchParams(new FormData(form));params.delete('group');result=await api('social/graph?'+params);if(!host.isConnected)return;
+    const friend=form.elements.friend,genre=form.elements.genre;const oldFriend=friend.value,oldGenre=genre.value;
+    friend.innerHTML='<option value="">Todos (até o limite)</option>'+result.friends.map(p=>`<option value="${esc(p.profile_code)}">${esc(p.display_name)}</option>`).join('');friend.value=oldFriend;
+    genre.innerHTML='<option value="">Todos</option>'+result.genres.map(g=>`<option>${esc(g)}</option>`).join('');genre.value=oldGenre;paint();
+  }catch(error){toast(error.message);}finally{busy=false;}};
+  form.onsubmit=e=>{e.preventDefault();load();};form.elements.group.onchange=paint;await load();
+}
 let connectionTimer=null,connectionUnread=0,connectionPolling=false,mediaReviewPending=0;
 function formattedProfileCode(value){return String(value||'').replace(/^(.{4})(.{4})$/,'$1-$2');}
 function paintConnectionBadge(count){
@@ -6,10 +79,10 @@ function paintConnectionBadge(count){
   badge.textContent=connectionUnread>99?'99+':String(connectionUnread);badge.hidden=!connectionUnread;
 }
 function paintMediaReviewBadge(count){const badge=$('#media-review-badge');mediaReviewPending=Number(count)||0;if(badge){badge.textContent=mediaReviewPending>99?'99+':String(mediaReviewPending);badge.hidden=!mediaReviewPending;}}
-function stopConnectionNotifications(){clearInterval(connectionTimer);connectionTimer=null;paintConnectionBadge(0);paintMediaReviewBadge(0);}
+function stopConnectionNotifications(){clearInterval(connectionTimer);connectionTimer=null;paintConnectionBadge(0);paintMediaReviewBadge(0);const recBadge=$('#recommendations-badge');if(recBadge)recBadge.hidden=true;}
 async function refreshConnectionNotifications(){
   if(!currentUser||connectionPolling)return;connectionPolling=true;
-  try{const result=await api('connections/summary');const changed=connectionUnread!==result.unread_count;paintConnectionBadge(result.unread_count);if(changed&&$('#connections-overview'))await loadConnectionsPanels();if(currentUser?.role==='admin'){const media=await api('admin/media/summary');const mediaChanged=mediaReviewPending!==media.pending_count;paintMediaReviewBadge(media.pending_count);if(mediaChanged&&$('#media-review-queue'))await loadMediaReviewQueue();}}catch{}finally{connectionPolling=false;}
+  try{const result=await api('connections/summary');const changed=connectionUnread!==result.unread_count;paintConnectionBadge(result.unread_count);if(changed&&$('#connections-overview'))await loadConnectionsPanels();if(currentUser?.role==='admin'){const media=await api('admin/media/summary');const mediaChanged=mediaReviewPending!==media.pending_count;paintMediaReviewBadge(media.pending_count);if(mediaChanged&&$('#media-review-queue'))await loadMediaReviewQueue();}}catch{}finally{connectionPolling=false;refreshRecommendationBadge();}
 }
 function startConnectionNotifications(){
   stopConnectionNotifications();refreshConnectionNotifications();

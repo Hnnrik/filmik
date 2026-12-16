@@ -22,6 +22,8 @@ import media_admin
 import avatars
 import activity
 import feed_social
+import social_graph
+import direct_recommendations
 import catalogs
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -365,7 +367,7 @@ def friends_feed(viewer_id,viewer_library,cursor=None,limit=20,own=False):
 
 def fetch_json(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.17.0', 'Content-Type': 'application/json', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.18.0', 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -460,7 +462,7 @@ def remote_cover(url):
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.17.0', 'Accept': 'image/jpeg,image/png,image/webp'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.18.0', 'Accept': 'image/jpeg,image/png,image/webp'})
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):
@@ -547,6 +549,12 @@ class Handler(SimpleHTTPRequestHandler):
         if not self.authorized(admin=path in ('/api/settings', '/api/users') or path.startswith('/api/admin/')):
             return
         try:
+            if path=='/api/social/graph':
+                return self.reply(social_graph.build(DATA,self.user['id'],data_dir(),urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)))
+            if path=='/api/recommendations':
+                return self.reply(direct_recommendations.listing(DATA,self.user['id'],urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)))
+            if path=='/api/recommendations/summary':
+                return self.reply(direct_recommendations.summary(DATA,self.user['id']))
             social_match=re.fullmatch(r'/api/feed/([^/]+)/(work:[1-9][0-9]{0,17}|session:[1-9][0-9]{0,17})',path)
             if social_match:
                 params=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -677,6 +685,21 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.auth_action(path, raw)
             if not self.authorized(admin=path == '/api/settings' or path.startswith('/api/users') or path.startswith('/api/admin/')):
                 return
+            if path=='/api/recommendations' and self.command=='POST':
+                work_id=number(raw.get('work_id'),'Obra',1,2**31,integer=True)
+                with connect() as db:
+                    work=db.execute('SELECT * FROM works WHERE id=?',(work_id,)).fetchone()
+                    return self.reply(direct_recommendations.send(DATA,self.user['id'],raw,dict(work) if work else None))
+            recommendation_match=re.fullmatch(r'/api/recommendations/([1-9][0-9]{0,17})/respond',path)
+            if recommendation_match and self.command=='POST':
+                def copy_recommended_cover(sender_id,cover):
+                    if not re.fullmatch(r'/covers/[a-f0-9]{64}\.(jpg|png|webp)',cover):return ''
+                    with accounts.connect(DATA) as auth:
+                        owner=dict(auth.execute('SELECT * FROM users WHERE id=?',(sender_id,)).fetchone())
+                    file=accounts.library(DATA,owner)/'covers'/Path(cover).name
+                    return save_cover(file.read_bytes()) if file.is_file() else ''
+                with connect() as db:
+                    return self.reply(direct_recommendations.respond(DATA,self.user['id'],int(recommendation_match[1]),raw,db,clean_work,register_tags,copy_recommended_cover))
             social_match=re.fullmatch(r'/api/feed/([^/]+)/(work:[1-9][0-9]{0,17}|session:[1-9][0-9]{0,17})/(like|comments|reveal)',path)
             if social_match:
                 return self.reply(feed_social.interact(DATA,self.user['id'],social_match[1],social_match[2],self.command,social_match[3],raw))
@@ -879,6 +902,8 @@ class Handler(SimpleHTTPRequestHandler):
                         values['cover'] = remote_cover(url)
                     values['genres'] = register_tags(db, 'category', values['genres'])
                     values['lists'] = register_tags(db, 'list', values['lists'])
+                if table == 'sessions' and 'recommendation_id' in raw:
+                    direct_recommendations.validate_session(DATA,self.user['id'],raw['recommendation_id'],values['work_id'])
                 if table == 'sessions':
                     work = db.execute('SELECT * FROM works WHERE id=?', (values['work_id'],)).fetchone()
                     if not work:
@@ -913,6 +938,8 @@ class Handler(SimpleHTTPRequestHandler):
                 else:
                     db.execute("UPDATE works SET base_status=COALESCE(base_status, 'quero-assistir') WHERE id=?", (record_id,))
                 db.commit()
+                if table=='sessions' and 'recommendation_id' in raw:
+                    direct_recommendations.complete(DATA,self.user['id'],raw['recommendation_id'],values['work_id'])
                 return self.reply({'id': int(record_id)})
         except media_admin.NotFound as error:
             self.reply({'error':str(error)},404)

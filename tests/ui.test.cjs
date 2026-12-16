@@ -23,6 +23,7 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
   const foundProfile=authOptions.profile||{display_name:'Amigo',profile_code:'JKLMNPQR'};
   const mediaReviews=structuredClone(authOptions.mediaReviews||[]);
   const feedSocial=structuredClone(authOptions.feedSocial||{likes:0,liked:false,comments:[],next_before:null});
+  const directRecs=structuredClone(authOptions.directRecs||[]);
   const settings={};
   const requests=[];
   win.fetch=async(url,options={})=>{
@@ -41,6 +42,16 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
       if(url.endsWith('/reveal')){const c=feedSocial.comments.find(c=>c.id===body.id);c.text='Revelação <script>segura</script>';c.spoiler_hidden=false;}
       result=structuredClone(feedSocial);
     }
+    else if(url.startsWith('/api/social/graph?'))result=structuredClone(authOptions.graphResult||{items:[],friends:[],genres:[],shown_friends:[],limited:false});
+    else if(url==='/api/recommendations/summary')result={pending_count:directRecs.filter(i=>i.status==='pending').length};
+    else if(url==='/api/recommendations'&&options.method==='POST')result={id:1};
+    else if(/^\/api\/recommendations\/\d+\/respond$/.test(url)){
+      const item=directRecs.find(r=>r.id===Number(url.split('/')[3]));
+      if(body.action==='decline'){item.status='declined';item.reason=body.reason;result={status:'declined'};}
+      else if(body.action==='seen')result={status:'pending-session',work_id:1};
+      else{item.status='want';result={status:'want',work_id:1};}
+    }
+    else if(url==='/api/recommendations'||url.startsWith('/api/recommendations?'))result={items:structuredClone(directRecs),pending_count:directRecs.filter(i=>i.status==='pending').length,next_before:null};
     else if(url==='/api/users')result=[];
     else if(url==='/api/admin/media/summary')result={pending_count:mediaReviews.filter(item=>item.reviewed_at==null).length};
     else if(url.startsWith('/api/admin/media?'))result={pending_count:mediaReviews.filter(item=>item.reviewed_at==null).length,items:mediaReviews.filter(item=>url.endsWith('all')||item.reviewed_at==null)};
@@ -86,7 +97,7 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
       if(url==='/api/lists')state.lists=state.lists.filter(n=>n!==body.name);result={ok:true};
     }else if(url==='/api/works'){
       const id=Math.max(...state.works.map(w=>w.id))+1;state.works.push({...body,id,status:'quero-assistir',progress:0});result={id};
-    }else if(url==='/api/sessions'){const id=state.sessions.length+1;state.sessions.push({...body,id,work_id:Number(body.work_id),rating:body.rating===''?null:Number(body.rating)});state.works.find(w=>w.id===Number(body.work_id)).status=body.status;result={id};}
+    }else if(url==='/api/sessions'){if(body.recommendation_id){const rec=directRecs.find(r=>r.id===body.recommendation_id);if(rec)rec.status='seen';}const id=state.sessions.length+1;state.sessions.push({...body,id,work_id:Number(body.work_id),rating:body.rating===''?null:Number(body.rating)});state.works.find(w=>w.id===Number(body.work_id)).status=body.status;result={id};}
     else if(url.startsWith('/api/sessions/')){const id=Number(url.split('/').at(-1));Object.assign(state.sessions.find(session=>session.id===id),body,{work_id:Number(body.work_id),rating:body.rating===''?null:Number(body.rating)});result={id};}
     else if(url==='/api/search?q=Interestelar&kind=filme')result=[{title:'Interestelar',kind:'filme',source:'tmdb',source_id:'157336',remote_cover:'https://image.tmdb.org/t/p/w500/example.jpg'}];
     else if(url.startsWith('/api/catalog?'))result={genres:'Ficção científica',remote_cover:'https://image.tmdb.org/t/p/w500/example.jpg'};
@@ -548,3 +559,42 @@ test('mês, ano e tudo filtram totais e gráfico, inclusive fevereiro bissexto e
   x.$('.feed-comments-toggle').click();await until(()=>!x.$('.feed-discussion').hidden&&!x.$('.feed-comment-form button').disabled);
   x.$('.feed-reveal').click();await until(()=>x.$('.feed-comment-text'));assert.match(x.$('.feed-comment-text').textContent,/Revelação/);assert.equal(x.$('.feed-comment-text script'),null);
  });
+
+const directRec=()=>({id:10,work:{title:'Indicação de filme',kind:'filme',year:2020,genres:'Ação',synopsis:'Sinopse'},sender:{display_name:'Amigo',profile_code:'JKLMNPQR'},recipient:{display_name:'Eu',profile_code:'ABCDEFGH'},status:'pending',reason:'',created_at:1700000000000});
+test('grafo agrupa gêneros, explora relações e envia filtros com limites',async t=>{
+ const friend={display_name:'Amigo <script>',profile_code:'JKLMNPQR'};
+ const item={friend,work:{id:1,title:'Filme em comum',kind:'filme',year:2020,genres:'Ação'},relation:'want',node_key:'media:0'};
+ const x=await setup('grafo',[],{graphResult:{items:[item],friends:[friend],genres:['Ação'],limited:true}});t.after(()=>x.dom.window.close());
+ await until(()=>x.$('.social-graph'));assert.match(x.$('#social-graph').textContent,/Limite aplicado/);assert.equal(x.$('#social-graph script'),null);
+ const form=x.$('#graph-controls');form.elements.group.checked=false;form.elements.group.dispatchEvent(new x.win.Event('change'));
+ assert.match(x.$('.graph-node-buttons').textContent,/Filme em comum/);
+ x.$('.graph-node-buttons button').click();assert.match(x.$('#graph-selection').textContent,/Filme em comum/);
+ form.elements.kind.value='filme';form.elements.friend.value='JKLMNPQR';form.elements.genre.value='Ação';form.elements.limit.value='10';
+ form.dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));await until(()=>x.requests.some(r=>r.url.includes('limit=10')));
+ const request=x.requests.find(r=>r.url.includes('limit=10'));assert.match(request.url,/kind=filme/);assert.match(request.url,/friend=JKLMNPQR/);
+});
+test('indicação abre destinatário específico e envia a obra da biblioteca',async t=>{
+ const x=await setup('biblioteca',[],{connections:{friends:[{display_name:'Amigo',profile_code:'JKLMNPQR'}]}});t.after(()=>x.dom.window.close());
+ x.$('[data-work="1"]').click();x.$('#direct-recommend-work').click();await until(()=>x.$('#direct-recommend-form'));
+ x.$('#direct-recommend-form').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));
+ await until(()=>x.requests.some(r=>r.url==='/api/recommendations'&&r.method==='POST'));
+ assert.deepEqual(x.requests.find(r=>r.url==='/api/recommendations'&&r.method==='POST').body,{work_id:1,code:'JKLMNPQR'});
+});
+test('recusar indicação exige formulário de motivo e mostra a resposta escapada',async t=>{
+ const x=await setup('indicacoes',[],{directRecs:[directRec()]});t.after(()=>x.dom.window.close());await until(()=>x.$('[data-rec-action="decline"]'));
+ x.$('[data-rec-action="decline"]').click();assert.equal(x.$('#decline-reason').required,true);
+ x.$('#decline-reason').value='Não gosto desse estilo <script>texto</script>';
+ x.$('#decline-recommendation').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));
+ await until(()=>x.$('[data-direct-recommendation]')?.textContent.includes('Não gosto'));
+ assert.equal(x.$('[data-direct-recommendation] script'),null);
+ assert.ok(x.requests.some(r=>r.body?.action==='decline'&&r.body.reason.includes('Não gosto')));
+});
+test('já assisti abre sessão e só envia a indicação com o salvamento da sessão',async t=>{
+ const x=await setup('indicacoes',[],{directRecs:[directRec()]});t.after(()=>x.dom.window.close());await until(()=>x.$('[data-rec-action="seen"]'));
+ x.$('[data-rec-action="seen"]').click();await until(()=>x.$('#session-form'));
+ assert.equal(x.$('#session-work').disabled,true);assert.equal(x.$('#session-status').value,'concluido');
+ assert.equal(x.requests.filter(r=>r.url==='/api/sessions').length,0);
+ x.$('#session-form').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));
+ await until(()=>x.requests.some(r=>r.url==='/api/sessions'));
+ const request=x.requests.find(r=>r.url==='/api/sessions');assert.equal(request.body.recommendation_id,10);assert.equal(request.body.work_id,'1');
+});
