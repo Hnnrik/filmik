@@ -17,6 +17,30 @@ function startConnectionNotifications(){
 }
 function profileAvatar(person,large=false){return person.avatar_url?`<img class="profile-avatar ${large?'profile-avatar-large':''}" src="${esc(person.avatar_url)}" alt="Foto de ${esc(person.display_name)}">`:`<span class="profile-avatar avatar-placeholder ${large?'profile-avatar-large':''}" aria-label="Sem foto de perfil">${esc(Array.from(person.display_name||'?').slice(0,1).join('').toUpperCase())}</span>`;}
 function connectionPerson(person){return `<div class="profile-identity">${profileAvatar(person)}<div><strong>${esc(person.display_name)}</strong><p class="subtle profile-code-small">${esc(formattedProfileCode(person.profile_code))}</p></div></div>`;}
+function feedVerb(kind,status){
+  const verbs={filme:['quer assistir','está assistindo','assistiu'],serie:['quer assistir','está assistindo','assistiu'],anime:['quer assistir','está assistindo','assistiu'],livro:['quer ler','está lendo','leu'],jogo:['quer jogar','está jogando','zerou'],musica:['quer ouvir','está ouvindo','ouviu'],album:['quer ouvir','está ouvindo','ouviu']}[kind]||['quer conhecer','está acompanhando','concluiu'];
+  return status==='quero-assistir'?verbs[0]:status==='assistindo'?verbs[1]:status==='concluido'?verbs[2]:status==='pausado'?'pausou':status==='abandonado'?'abandonou':'registrou uma sessão de';
+}
+async function renderFriendsFeed(){
+  $('#page').innerHTML=heading('Feed dos amigos','O que seus amigos querem conhecer, estão acompanhando e concluíram.','<button id="refresh-feed" type="button" class="secondary">Atualizar feed</button>')+'<div id="feed-items" aria-live="polite"></div><div class="actions"><button id="more-feed" type="button" class="secondary" hidden>Carregar mais</button></div>';
+  const host=$('#feed-items'),more=$('#more-feed'),refreshButton=$('#refresh-feed');let next=null,loading=false;const seen=new Set();
+  const load=async(reset=false)=>{
+    if(loading)return;loading=true;more.disabled=true;refreshButton.disabled=true;
+    if(reset){next=null;seen.clear();host.innerHTML='';}
+    try{
+      const result=await api('feed'+(next?'?cursor='+encodeURIComponent(next):''));if(!host.isConnected)return;
+      for(const item of result.items){
+        const key=item.actor.profile_code+':'+item.event_key;if(seen.has(key))continue;seen.add(key);
+        const article=document.createElement('article');article.className='feed-event';article.dataset.feedEvent=key;
+        article.innerHTML=`<div class="connection-row"><a class="feed-actor" href="#perfil/${encodeURIComponent(item.actor.profile_code)}">${profileAvatar(item.actor)}<strong>${esc(item.actor.display_name)}</strong></a><small class="subtle">${esc(new Date(item.occurred_at).toLocaleString('pt-BR'))}</small></div><p class="feed-action">${esc(item.actor.display_name)} ${esc(feedVerb(item.work.kind,item.status))}</p><div class="feed-work">${item.work.cover?`<img src="${esc(item.work.cover)}" alt="Capa de ${esc(item.work.title)}" loading="lazy">`:''}<div><h3>${esc(item.work.title)}</h3><p class="subtle">${esc(kinds[item.work.kind])} · ${item.work.year||'Sem ano'}</p><a class="text-link" href="#perfil/${encodeURIComponent(item.actor.profile_code)}">Ver perfil do amigo</a></div></div>${item.session?`<div class="section"><p class="subtle">${esc(dateLabel(item.session.date))} · ${esc(sessionActivity(item.session,item.work))}</p>${item.session.rating!=null?`<p>★ ${score(item.session.rating)} / 5</p>`:''}${sharedSessionComment(item.session)}</div>`:''}`;
+        host.append(article);bindSpoilerComments(article,item.actor.profile_code);
+      }
+      next=result.next_cursor;more.hidden=!next;
+      if(!seen.size)host.innerHTML=empty('Seu feed começa com seus amigos','As atividades dos amigos aparecerão aqui.','')+'<a class="text-link" href="#conexoes">Encontrar amigos</a>';
+    }catch(error){if(host.isConnected)toast(error.message);}finally{loading=false;if(more.isConnected)more.disabled=false;if(refreshButton.isConnected)refreshButton.disabled=false;}
+  };
+  more.onclick=()=>load();refreshButton.onclick=()=>load(true);await load();
+}
 async function prepareProfilePhoto(file){
   if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>10*1024*1024)throw new Error('Escolha uma imagem JPG, PNG ou WebP de até 10 MB.');
   const url=URL.createObjectURL(file);
@@ -71,7 +95,7 @@ function bindSpoilerComments(root,code){
     const box=button.closest('.shared-session-comment'),hiddenMarkup=box.innerHTML;button.disabled=true;
     try{
       const result=await api('profiles/'+encodeURIComponent(code)+'/sessions/'+button.dataset.revealSpoiler+'/reveal','POST',{});
-      if(!box.isConnected||!$('#modal').open)return;
+      if(!box.isConnected||(box.closest('#modal')&&!$('#modal').open))return;
       box.innerHTML='<span class="pill">Contém spoiler</span><p class="review">'+esc(result.comment)+'</p><button type="button" class="secondary" data-hide-spoiler>Ocultar comentário</button>';
       $('[data-hide-spoiler]',box).onclick=()=>{box.innerHTML=hiddenMarkup;const reveal=$('[data-reveal-spoiler]',box);if(reveal)reveal.disabled=false;bindSpoilerComments(box,code);};
     }catch(error){if(button.isConnected)button.disabled=false;toast(error.message);}
@@ -147,6 +171,8 @@ async function startApp(){const auth=await api('auth/me');currentUser=auth.user;
 function mountAccountPanel(){
   const section=document.createElement('section');section.className='settings-panel';section.innerHTML=`<h2>Minha conta</h2><p>${esc(currentUser.display_name)} · ${esc(currentUser.username)} · ${currentUser.role==='admin'?'Administrador':'Usuário padrão'}</p><p>Sua biblioteca, listas e sessões pertencem a esta conta.</p><form id="password-form">${field('Senha atual','current_password','','password','required autocomplete="current-password" maxlength="128"')}${field('Nova senha','new_password','','password','required minlength="10" maxlength="128" autocomplete="new-password"')}<div class="actions"><button type="submit" class="primary">Alterar minha senha</button></div><p class="form-message" role="alert"></p></form>`;
   $('.settings-panel').before(section);mountProfilePhoto(section);
+  const nameForm=document.createElement('form');nameForm.id='display-name-form';nameForm.innerHTML=`<h3>Nome de exibição</h3>${field('Como você quer aparecer no perfil','display_name',currentUser.display_name,'text','required maxlength="80" autocomplete="nickname"')}<p class="subtle">Seu usuário de login e código de perfil continuam os mesmos.</p><div class="actions"><button type="submit" class="primary">Salvar nome</button></div><p class="form-message" role="alert"></p>`;section.prepend(nameForm);
+  nameForm.onsubmit=e=>{e.preventDefault();const form=e.target;submit(form,async()=>{const result=await api('account/profile','PUT',Object.fromEntries(new FormData(form)));currentUser=result.user;updateShell();render();toast('Nome de exibição atualizado.');});};
   $('#password-form').onsubmit=e=>{e.preventDefault();submit(e.target,async()=>{await api('auth/password','POST',Object.fromEntries(new FormData(e.target)));e.target.reset();toast('Senha alterada. As outras sessões foram encerradas.');});};
 }
 function renderPersonalSettings(){

@@ -54,6 +54,11 @@ def are_friends(db, first, second):
     return bool(db.execute('SELECT 1 FROM follows WHERE (follower_id=? AND following_id=?) OR (follower_id=? AND following_id=?)', (first,second,second,first)).fetchone())
 
 
+def friend_targets(root,user_id):
+    with accounts.connect(root) as db:
+        return [dict(row) for row in db.execute('SELECT DISTINCT u.id,u.display_name,u.profile_code,u.avatar_file,u.legacy_library FROM follows f JOIN users u ON (f.follower_id=? AND u.id=f.following_id) OR (f.following_id=? AND u.id=f.follower_id) WHERE u.active=1 ORDER BY u.id',(user_id,user_id))]
+
+
 def view_target(root, user_id, supplied):
     with accounts.connect(root) as db:
         target=db.execute('SELECT id,display_name,profile_code,legacy_library,avatar_file FROM users WHERE profile_code=? AND active=1',(code(supplied),)).fetchone()

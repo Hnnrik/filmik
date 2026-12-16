@@ -20,6 +20,7 @@ import connections
 import spoilers
 import media_admin
 import avatars
+import activity
 import catalogs
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -110,6 +111,7 @@ def init_db():
         if 'base_status' not in {r['name'] for r in db.execute('PRAGMA table_info(works)')}:
             db.execute('ALTER TABLE works ADD COLUMN base_status TEXT')
         db.execute('UPDATE works SET base_status=status WHERE base_status IS NULL')
+        activity.init_schema(db)
         seed_categories(db)
         # Register legacy comma-separated values, preserving existing works and sessions.
         for row in db.execute('SELECT id, genres, lists FROM works').fetchall():
@@ -281,7 +283,7 @@ def state(db):
     return dict(works=works, sessions=sessions, categories=catalog_names(db, 'category'), lists=catalog_names(db, 'list'))
 
 
-def shared_profile(target, cover_name=None, viewer_id=None, viewer_library=None, reveal_session_id=None):
+def shared_profile(target, cover_name=None, viewer_id=None, viewer_library=None, reveal_session_id=None, scope_work_ids=None, scope_session_ids=None, viewer_progress=None):
     """Whitelist for friends. No library context switch or write access."""
     library=accounts.library(DATA,target)
     database=library/'filmik.sqlite3'
@@ -291,7 +293,8 @@ def shared_profile(target, cover_name=None, viewer_id=None, viewer_library=None,
     fields=('id','title','kind','year','genres','synopsis','status','runtime','creator','total_episodes','total_pages','total_tracks','duration_seconds','platform','album_title')
     with closing(sqlite3.connect(database.resolve().as_uri()+'?mode=ro',uri=True,timeout=20)) as db:
         db.row_factory=sqlite3.Row
-        rows=db.execute('SELECT '+','.join(fields)+',cover,lists,source,source_id,isbn FROM works ORDER BY created_at DESC,id DESC').fetchall()
+        work_where='' if scope_work_ids is None else ' WHERE id IN ('+','.join('?' for _ in scope_work_ids)+')'
+        rows=db.execute('SELECT '+','.join(fields)+',cover,lists,source,source_id,isbn FROM works'+work_where+' ORDER BY created_at DESC,id DESC',() if scope_work_ids is None else tuple(scope_work_ids)).fetchall()
         works_by_id={row['id']:dict(row) for row in rows}
         for row in rows:
             recommended=any(tag_key(name.strip())==tag_key(RECOMMENDATIONS) for name in (row['lists'] or '').split(',') if name.strip())
@@ -315,8 +318,9 @@ def shared_profile(target, cover_name=None, viewer_id=None, viewer_library=None,
         if reveal_session_id is not None:
             row=db.execute('SELECT '+session_fields+' FROM sessions WHERE id=?',(reveal_session_id,)).fetchone()
             return {'id':row['id'],'comment':row['comment']} if row and row['work_id'] in works_by_id else None
-        progress=spoilers.Progress(viewer_library/'filmik.sqlite3') if viewer_id!=target['id'] and viewer_library else None
-        for row in db.execute('SELECT '+session_fields+' FROM sessions ORDER BY date DESC,id DESC'):
+        progress=viewer_progress if viewer_progress is not None else spoilers.Progress(viewer_library/'filmik.sqlite3') if viewer_id!=target['id'] and viewer_library else None
+        session_where='' if scope_session_ids is None else ' WHERE id IN ('+','.join('?' for _ in scope_session_ids)+')'
+        for row in db.execute('SELECT '+session_fields+' FROM sessions'+session_where+' ORDER BY date DESC,id DESC',() if scope_session_ids is None else tuple(scope_session_ids)):
             if row['work_id'] not in works_by_id:
                 continue
             entry=dict(row)
@@ -331,9 +335,32 @@ def shared_profile(target, cover_name=None, viewer_id=None, viewer_library=None,
     return result
 
 
+def friends_feed(viewer_id,viewer_library,cursor=None,limit=20):
+    before=activity.decode_cursor(cursor);items=[]
+    progress=spoilers.Progress(viewer_library/'filmik.sqlite3')
+    for friend in connections.friend_targets(DATA,viewer_id):
+        try:target=connections.view_target(DATA,viewer_id,friend['profile_code'])
+        except connections.Forbidden:continue
+        database=accounts.library(DATA,target)/'filmik.sqlite3'
+        if not database.is_file():continue
+        with closing(sqlite3.connect(database.resolve().as_uri()+'?mode=ro',uri=True,timeout=20)) as db:
+            db.row_factory=sqlite3.Row
+            events=activity.events(db,target['profile_code'],before,limit+1)
+        if not events:continue
+        shared=shared_profile(target,viewer_id=viewer_id,viewer_library=viewer_library,scope_work_ids={event['work_id'] for event in events},scope_session_ids={event['session_id'] for event in events if event['session_id'] is not None},viewer_progress=progress)
+        works={work['id']:work for work in shared['works']};sessions={entry['id']:entry for entry in shared['sessions']}
+        for event in events:
+            work=works.get(event['work_id']);session=sessions.get(event['session_id'])
+            if not work or (event['kind']=='session' and session is None):continue
+            items.append({'event_key':event['event_key'],'occurred_at':event['occurred_at'],'kind':event['kind'],'actor':shared['profile'],'work':work,'status':session['status'] if session else event['status'],'session':session})
+    items.sort(key=lambda item:(item['occurred_at'],item['actor']['profile_code'],item['event_key']),reverse=True)
+    page=items[:limit]
+    return {'items':page,'next_cursor':activity.cursor(page[-1]) if len(items)>limit else None}
+
+
 def fetch_json(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.15.0', 'Content-Type': 'application/json', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.16.0', 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -428,7 +455,7 @@ def remote_cover(url):
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.15.0', 'Accept': 'image/jpeg,image/png,image/webp'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.16.0', 'Accept': 'image/jpeg,image/png,image/webp'})
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):
@@ -515,6 +542,9 @@ class Handler(SimpleHTTPRequestHandler):
         if not self.authorized(admin=path in ('/api/settings', '/api/users') or path.startswith('/api/admin/')):
             return
         try:
+            if path=='/api/feed':
+                params=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                return self.reply(friends_feed(self.user['id'],data_dir(),params.get('cursor',[''])[0]))
             avatar_match=re.fullmatch(r'/api/avatars/([A-Za-z2-9]{8})',path)
             if avatar_match:
                 photo=avatars.read(DATA,avatar_match[1])
@@ -639,6 +669,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             if path=='/api/account/avatar' and self.command in ('POST','DELETE'):
                 return self.reply(avatars.update(DATA,self.user['id'],raw,remove=self.command=='DELETE'))
+            if path=='/api/account/profile' and self.command=='PUT':
+                return self.reply(accounts.update_display_name(DATA,self.user['id'],raw))
             admin_media_match=re.fullmatch(r'/api/admin/media/([^/]+)/(\d{1,18})',path)
             if admin_media_match and self.command=='PUT':
                 return self.reply(media_admin.update(DATA,self.user['id'],admin_media_match[1],int(admin_media_match[2]),raw,clean_work,register_tags,save_cover))
@@ -796,6 +828,7 @@ class Handler(SimpleHTTPRequestHandler):
                         db.execute(f"INSERT INTO sessions ({','.join(s)}) VALUES ({','.join('?' for _ in s)})", list(s.values()))
                     for work_id, _ in works:
                         sync_status(db, work_id)
+                    activity.backfill(db)
                     db.commit()
                     return self.reply({'ok': True})
                 match = re.fullmatch(r'/api/(works|sessions)(?:/(\d+))?', path)
@@ -858,7 +891,9 @@ class Handler(SimpleHTTPRequestHandler):
                     record_id = db.execute(f"INSERT INTO {table} ({','.join(values)}) VALUES ({','.join('?' for _ in values)})", list(values.values())).lastrowid
                     if table=='works':
                         media_admin.created(db,record_id)
+                        activity.record(db,'work',record_id,status=values['status'])
                 if table == 'sessions':
+                    activity.record(db,'session',record_id,work_id=values['work_id'])
                     sync_status(db, values['work_id'])
                     if old_session and old_session['work_id'] != values['work_id']:
                         sync_status(db, old_session['work_id'])

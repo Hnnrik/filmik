@@ -31,6 +31,8 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
     else if(url==='/api/auth/login'||url==='/api/auth/setup'){user={id:1,username:body.username,display_name:body.username,role:authOptions.role||'admin',active:1,profile_code:'ABCDEFGH'};result={user};}
     else if(url==='/api/auth/logout'){user=null;result={ok:true};}
     else if(url==='/api/account/avatar'){user={...user,avatar_url:options.method==='DELETE'?'':'/api/avatars/ABCDEFGH?v=nova'};result={user};}
+    else if(url==='/api/account/profile'){user={...user,display_name:body.display_name};result={user};}
+    else if(url==='/api/feed'||url.startsWith('/api/feed?'))result=(authOptions.feedPages||[])[url.includes('?')?1:0]||{items:[],next_cursor:null};
     else if(url==='/api/users')result=[];
     else if(url==='/api/admin/media/summary')result={pending_count:mediaReviews.filter(item=>item.reviewed_at==null).length};
     else if(url.startsWith('/api/admin/media?'))result={pending_count:mediaReviews.filter(item=>item.reviewed_at==null).length,items:mediaReviews.filter(item=>url.endsWith('all')||item.reviewed_at==null)};
@@ -90,6 +92,35 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
   const submit=s=>$(s).dispatchEvent(new win.Event('submit',{bubbles:true,cancelable:true}));
   return {dom,win,state,requests,$,input,submit};
 }
+
+test('usuário altera nome de exibição e a identificação é atualizada sem mudar login ou código',async t=>{
+  const x=await setup('configuracoes',[],{role:'user'});t.after(()=>x.dom.window.close());assert.ok(x.$('#display-name-form'));
+  x.input('#f-display_name','Henrique');x.submit('#display-name-form');await until(()=>x.$('#account-controls').textContent.includes('Henrique'));
+  const sent=x.requests.find(request=>request.url==='/api/account/profile');assert.equal(sent.method,'PUT');assert.deepEqual(sent.body,{display_name:'Henrique'});
+  assert.equal(x.$('#f-display_name').value,'Henrique');assert.match(x.$('.settings-panel').textContent,/admin/);
+});
+
+test('feed mostra atividade e opinião dos amigos e carrega mais sem misturar listas',async t=>{
+  const actor={display_name:'Amigo',profile_code:'JKLMNPQR',avatar_url:''},media=work(1,'Filme do amigo','','');
+  const first={event_key:'work:1',occurred_at:1700000000000,kind:'work',actor,work:media,status:'quero-assistir',session:null};
+  const second={event_key:'session:1',occurred_at:1700000001000,kind:'session',actor,work:media,status:'concluido',session:{id:1,work_id:1,date:'2026-12-08',comment:'Adorei este filme',rating:5,contains_spoiler:false,spoiler_hidden:false}};
+  const x=await setup('feed',[],{feedPages:[{items:[first],next_cursor:'pagina2'},{items:[second],next_cursor:null}]});t.after(()=>x.dom.window.close());await until(()=>x.$('.feed-event'));
+  assert.match(x.$('#feed-items').textContent,/Amigo quer assistir/);assert.equal(x.$('#more-feed').hidden,false);x.$('#more-feed').click();await until(()=>x.win.document.querySelectorAll('.feed-event').length===2);
+  assert.match(x.$('#feed-items').textContent,/Amigo assistiu/);assert.match(x.$('#feed-items').textContent,/Adorei este filme/);assert.equal(x.$('#more-feed').hidden,true);assert.doesNotMatch(x.$('#feed-items').textContent,/Favoritos|Rever/);
+  assert.ok(x.requests.some(request=>request.url==='/api/feed?cursor=pagina2'));x.$('#refresh-feed').click();await until(()=>x.win.document.querySelectorAll('.feed-event').length===1);
+});
+
+test('feed mantém spoiler oculto até escolha explícita e escapa conteúdo de opiniões',async t=>{
+  const item={event_key:'session:7',occurred_at:1700000000000,kind:'session',actor:{display_name:'<img src=x>',profile_code:'JKLMNPQR'},work:{...work(1,'Livro','',''),kind:'livro'},status:'assistindo',session:{id:7,work_id:1,date:'2026-12-08',contains_spoiler:true,spoiler_hidden:true,comment:null}};
+  const x=await setup('feed',[],{feedPages:[{items:[item],next_cursor:null}],revealedComment:'Final secreto <script>alert(1)</script>'});t.after(()=>x.dom.window.close());await until(()=>x.$('[data-reveal-spoiler]'));
+  assert.match(x.$('#feed-items').textContent,/está lendo/);assert.equal(x.$('#feed-items img[src=x]'),null);assert.doesNotMatch(x.$('#feed-items').textContent,/Final secreto/);
+  x.$('[data-reveal-spoiler]').click();await until(()=>x.$('[data-hide-spoiler]'));assert.match(x.$('#feed-items').textContent,/Final secreto/);assert.equal(x.$('#feed-items script'),null);assert.equal(x.$('#modal').open,false);
+  x.$('[data-hide-spoiler]').click();assert.doesNotMatch(x.$('#feed-items').textContent,/Final secreto/);
+});
+
+test('feed vazio orienta a encontrar amigos',async t=>{
+  const x=await setup('feed');t.after(()=>x.dom.window.close());await until(()=>x.$('#feed-items .empty'));assert.match(x.$('#feed-items').textContent,/Encontrar amigos/);assert.equal(x.$('#more-feed').hidden,true);
+});
 
 test('usuário padrão pode preparar, salvar e remover a própria foto na conta',async t=>{
   const x=await setup('configuracoes',[],{role:'user'});t.after(()=>x.dom.window.close());assert.ok(x.$('#profile-photo-form'));assert.equal(x.$('#remove-profile-photo').disabled,true);

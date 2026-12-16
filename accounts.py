@@ -106,6 +106,17 @@ def avatar_url(user):
     return f"/api/avatars/{user['profile_code']}?v={name[:16]}" if name else ''
 
 
+def update_display_name(root,user_id,raw):
+    if set(raw)!={'display_name'} or not isinstance(raw['display_name'],str):
+        raise ValueError('Envie somente o nome de exibição.')
+    name=raw['display_name'].strip()
+    if not 1<=len(name)<=80 or any(ord(char)<32 or ord(char)==127 for char in name):
+        raise ValueError('O nome de exibição deve ter de 1 a 80 caracteres, sem quebras de linha.')
+    with connect(root) as db:
+        db.execute('UPDATE users SET display_name=? WHERE id=? AND active=1',(name,user_id))
+        return {'user':public(db.execute('SELECT * FROM users WHERE id=?',(user_id,)).fetchone())}
+
+
 def new_profile_code(db):
     for _ in range(100):
         code = ''.join(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ23456789') for _ in range(8))
