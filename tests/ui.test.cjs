@@ -15,6 +15,15 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
   win.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
   win.HTMLDialogElement.prototype.close=function(){this.open=false;};
   win.confirm=()=>true;
+  if(authOptions.reducedMotion)win.matchMedia=()=>({matches:true});
+  if(authOptions.graphAnimation){
+    const frames=new Map();let frameId=0;
+    Object.defineProperty(win.document,'hidden',{value:false,configurable:true});
+    win.requestAnimationFrame=callback=>{frames.set(++frameId,callback);return frameId;};
+    win.cancelAnimationFrame=id=>frames.delete(id);
+    win.runGraphFrame=()=>{const batch=[...frames.values()];frames.clear();batch.forEach(callback=>callback(0));};
+    win.pendingGraphFrames=()=>frames.size;
+  }
   const state={works:[work(1,'Filme de ação','Ação, Aventura','Favoritos','concluido'),work(2,'História misteriosa','Mistério','','assistindo'),work(3,'Drama para rever','Drama','Rever')],sessions:[],categories:['Ação','Aventura','Drama','Ficção científica','Mistério'],lists:['Favoritos','Rever']};
   state.works.push(...extraWorks);
   state.sessions.push(...(authOptions.sessions||[]));
@@ -597,4 +606,36 @@ test('já assisti abre sessão e só envia a indicação com o salvamento da ses
  x.$('#session-form').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));
  await until(()=>x.requests.some(r=>r.url==='/api/sessions'));
  const request=x.requests.find(r=>r.url==='/api/sessions');assert.equal(request.body.recommendation_id,10);assert.equal(request.body.work_id,'1');
+});
+
+function dynamicGraphFixture(avatar=true){
+ const friend={display_name:'Amiga',profile_code:'JKLMNPQR',avatar_url:avatar?'/api/avatars/JKLMNPQR?v=photo':''};
+ return {items:[{friend,work:{id:1,title:'Filme em comum',kind:'filme',year:2020,genres:'Ação'},relation:'want',node_key:'media:0'}],friends:[friend],genres:['Ação'],limited:false};
+}
+function graphPointer(win,target,type,x,y,id=1){const event=new win.MouseEvent(type,{clientX:x,clientY:y,bubbles:true,cancelable:true,button:0});Object.defineProperty(event,'pointerId',{value:id});target.dispatchEvent(event);}
+test('grafo mostra fotos, recorte circular e iniciais quando a imagem falha',async t=>{
+ const x=await setup('grafo',[],{avatar:'/api/avatars/ABCDEFGH?v=own',graphResult:dynamicGraphFixture()});t.after(()=>x.dom.window.close());await until(()=>x.$('.graph-avatar-image'));
+ const friend=x.$('.graph-node .graph-avatar-image');assert.equal(friend.getAttribute('href'),'/api/avatars/JKLMNPQR?v=photo');assert.match(friend.getAttribute('clip-path'),/^url\(#graph-photo-/);
+ assert.equal(x.$('.graph-self-node .graph-avatar-image').getAttribute('href'),'/api/avatars/ABCDEFGH?v=own');
+ friend.dispatchEvent(new x.win.Event('error'));assert.equal(x.$('.graph-node .graph-avatar-image'),null);assert.equal(x.$('.graph-node .graph-avatar-initial').textContent,'A');
+});
+test('grafo permite zoom, arraste dos nós, navegação pelo fundo e centralização',async t=>{
+ const x=await setup('grafo',[],{graphResult:dynamicGraphFixture()});t.after(()=>x.dom.window.close());await until(()=>x.$('.graph-viewport'));
+ const svg=x.$('.social-graph');svg.getBoundingClientRect=()=>({left:0,top:0,width:800,height:700});
+ x.$('[data-graph-zoom="in"]').click();assert.equal(x.$('#graph-zoom').textContent,'125%');
+ x.$('#graph-reset').click();const node=x.$('svg [data-graph-node="0"]'),old=node.getAttribute('transform');
+ graphPointer(x.win,node,'pointerdown',400,80);graphPointer(x.win,svg,'pointermove',480,120);graphPointer(x.win,svg,'pointerup',480,120);
+ assert.notEqual(node.getAttribute('transform'),old);assert.equal(x.$('[data-graph-edge]').getAttribute('x1'),'480.00');assert.equal(node.classList.contains('graph-selected'),false);
+ graphPointer(x.win,node,'pointerdown',480,120);graphPointer(x.win,svg,'pointerup',480,120);assert.equal(node.classList.contains('graph-selected'),true);
+ const camera=x.$('.graph-viewport').getAttribute('transform');graphPointer(x.win,svg,'pointerdown',200,200);graphPointer(x.win,svg,'pointermove',250,230);graphPointer(x.win,svg,'pointerup',250,230);assert.notEqual(x.$('.graph-viewport').getAttribute('transform'),camera);
+ svg.dispatchEvent(new x.win.WheelEvent('wheel',{clientX:400,clientY:350,deltaY:-100,bubbles:true,cancelable:true}));assert.notEqual(x.$('#graph-zoom').textContent,'100%');
+ x.$('#graph-reset').click();assert.equal(x.$('#graph-zoom').textContent,'100%');assert.equal(node.getAttribute('transform'),old);
+});
+test('grafo respeita movimento reduzido, pausa a simulação e aceita zoom com dois dedos',async t=>{
+ const x=await setup('grafo',[],{graphResult:dynamicGraphFixture(false),reducedMotion:true,graphAnimation:true});t.after(()=>x.dom.window.close());await until(()=>x.$('#graph-motion'));
+ assert.equal(x.$('#graph-motion').getAttribute('aria-pressed'),'true');assert.equal(x.win.pendingGraphFrames(),0);
+ x.$('#graph-motion').click();const node=x.$('svg [data-graph-node="0"]'),old=node.getAttribute('transform');x.win.runGraphFrame();assert.notEqual(node.getAttribute('transform'),old);
+ x.$('#graph-motion').click();assert.equal(x.win.pendingGraphFrames(),0);
+ const svg=x.$('.social-graph');svg.getBoundingClientRect=()=>({left:0,top:0,width:800,height:700});
+ graphPointer(x.win,svg,'pointerdown',300,350,1);graphPointer(x.win,svg,'pointerdown',500,350,2);graphPointer(x.win,svg,'pointermove',600,350,2);assert.equal(x.$('#graph-zoom').textContent,'150%');graphPointer(x.win,svg,'pointerup',300,350,1);graphPointer(x.win,svg,'pointerup',600,350,2);
 });

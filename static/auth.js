@@ -1,4 +1,84 @@
 'use strict';
+function graphAvatarMarkup(person,clip,radius){
+  const initial=Array.from(person?.display_name||'?').slice(0,1).join('').toUpperCase();
+  return `<text class="graph-avatar-initial" y="6" text-anchor="middle" aria-hidden="true">${esc(initial)}</text>${person?.avatar_url?`<defs><clipPath id="${clip}"><circle r="${radius}"/></clipPath></defs><image class="graph-avatar-image" href="${esc(person.avatar_url)}" x="${-radius}" y="${-radius}" width="${radius*2}" height="${radius*2}" preserveAspectRatio="xMidYMid slice" clip-path="url(#${clip})" aria-label="Foto de ${esc(person.display_name)}"/>`:''}`;
+}
+function highlightGraphNode(host,nodes,links,node){
+  const adjacent=new Set([node.index]);for(const link of links){if(link.from===node)adjacent.add(link.to.index);if(link.to===node)adjacent.add(link.from.index);}
+  host.querySelectorAll('[data-graph-node]').forEach(el=>{const index=Number(el.dataset.graphNode);el.classList.toggle('graph-selected',index===node.index);el.classList.toggle('graph-muted',!adjacent.has(index));el.setAttribute('aria-pressed',String(index===node.index));});
+  host.querySelectorAll('[data-graph-edge]').forEach(el=>{const link=links[Number(el.dataset.graphEdge)];el.classList.toggle('graph-highlight',link.from===node||link.to===node);el.classList.toggle('graph-muted',link.from!==node&&link.to!==node);});
+}
+function mountDynamicGraph(host,nodes,links){
+  host._graphCleanup?.();const svg=host.querySelector('.social-graph'),viewport=host.querySelector('.graph-viewport');if(!svg)return;
+  const reduced=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches||false;
+  let paused=reduced,frame=null,steps=0,drag=null,suppressClick=false,gesture=null;const pointers=new Map(),view={x:0,y:0,k:1};
+  const elements=nodes.map(n=>svg.querySelector(`[data-graph-node="${n.index}"]`));
+  const edges=links.map((l,i)=>svg.querySelector(`[data-graph-edge="${i}"]`));
+  const selfEdges=[...svg.querySelectorAll('[data-graph-self-edge]')];
+  nodes.forEach(n=>{n.vx=0;n.vy=0;});
+  const motion=host.querySelector('#graph-motion');
+  const motionLabel=()=>{motion.textContent=paused?'Ativar movimento':'Pausar movimento';motion.setAttribute('aria-pressed',String(paused));};motionLabel();
+  const draw=()=>{
+    nodes.forEach((n,i)=>elements[i].setAttribute('transform',`translate(${n.x.toFixed(2)} ${n.y.toFixed(2)})`));
+    links.forEach((l,i)=>{for(const [key,value] of Object.entries({x1:l.from.x,y1:l.from.y,x2:l.to.x,y2:l.to.y}))edges[i].setAttribute(key,value.toFixed(2));});
+    selfEdges.forEach(el=>{const n=nodes[Number(el.dataset.graphSelfEdge)];el.setAttribute('x2',n.x.toFixed(2));el.setAttribute('y2',n.y.toFixed(2));});
+  };
+  const camera=()=>{viewport.setAttribute('transform',`translate(${view.x} ${view.y}) scale(${view.k})`);host.querySelector('#graph-zoom').textContent=Math.round(view.k*100)+'%';};
+  const point=event=>{
+    if(svg.createSVGPoint&&svg.getScreenCTM?.()){
+      const p=svg.createSVGPoint();p.x=event.clientX;p.y=event.clientY;return p.matrixTransform(svg.getScreenCTM().inverse());
+    }
+    const rect=svg.getBoundingClientRect();return {x:(event.clientX-rect.left)*800/(rect.width||800),y:(event.clientY-rect.top)*700/(rect.height||700)};
+  };
+  const zoom=(factor,p={x:400,y:350})=>{const next=Math.max(.45,Math.min(3,view.k*factor));view.x=p.x-(p.x-view.x)*next/view.k;view.y=p.y-(p.y-view.y)*next/view.k;view.k=next;camera();};
+  const step=()=>{
+    frame=null;if(paused||!svg.isConnected||document.hidden||steps++>420)return;
+    for(let i=0;i<nodes.length;i++)for(let j=i+1;j<nodes.length;j++){
+      const a=nodes[i],b=nodes[j];let dx=b.x-a.x,dy=b.y-a.y;if(Math.abs(dx)+Math.abs(dy)<.1){dx=.5;dy=.3;}
+      const d=Math.max(1,Math.hypot(dx,dy)),force=Math.min(3,2200/(d*d))+(d<75?(75-d)*.035:0);const fx=dx/d*force,fy=dy/d*force;
+      a.vx-=fx;a.vy-=fy;b.vx+=fx;b.vy+=fy;
+    }
+    for(const link of links){const dx=link.to.x-link.from.x,dy=link.to.y-link.from.y,d=Math.max(1,Math.hypot(dx,dy)),force=(d-155)*.009;link.from.vx+=dx/d*force;link.from.vy+=dy/d*force;link.to.vx-=dx/d*force;link.to.vy-=dy/d*force;}
+    let energy=0;
+    nodes.forEach(n=>{
+      const dx=n.x-400,dy=n.y-350,d=Math.max(1,Math.hypot(dx,dy));
+      const force=n.type==='friend'?(d-190)*.006:(d-250)*.0015;n.vx-=dx/d*force;n.vy-=dy/d*force;
+      if(d<80){n.vx+=dx/d*2;n.vy+=dy/d*2;}
+      n.vx=Math.max(-7,Math.min(7,n.vx*.82));n.vy=Math.max(-7,Math.min(7,n.vy*.82));
+      if(drag?.node!==n){n.x=Math.max(65,Math.min(735,n.x+n.vx));n.y=Math.max(60,Math.min(620,n.y+n.vy));energy+=Math.abs(n.vx)+Math.abs(n.vy);}else{n.vx=0;n.vy=0;}
+    });draw();if(steps<80||energy>.1)frame=window.requestAnimationFrame?.(step);
+  };
+  const start=()=>{steps=0;if(!paused&&frame==null&&window.requestAnimationFrame)frame=window.requestAnimationFrame(step);};
+  const stop=()=>{if(frame!=null)window.cancelAnimationFrame?.(frame);frame=null;};host._graphCleanup=stop;
+  motion.onclick=()=>{paused=!paused;motionLabel();if(paused)stop();else start();};
+  host.querySelector('[data-graph-zoom="in"]').onclick=()=>zoom(1.25);host.querySelector('[data-graph-zoom="out"]').onclick=()=>zoom(.8);
+  host.querySelector('#graph-reset').onclick=()=>{
+    stop();view.x=0;view.y=0;view.k=1;camera();nodes.forEach((n,i)=>{const angle=2*Math.PI*i/nodes.length-Math.PI/2;n.x=400+310*Math.cos(angle);n.y=350+270*Math.sin(angle);n.vx=0;n.vy=0;});draw();start();
+  };
+  svg.addEventListener('wheel',event=>{event.preventDefault();zoom(Math.exp(-Math.max(-100,Math.min(100,event.deltaY))*.003),point(event));},{passive:false});
+  svg.addEventListener('click',event=>{if(suppressClick){event.preventDefault();event.stopImmediatePropagation();suppressClick=false;}},true);
+  svg.addEventListener('pointerdown',event=>{
+    if(event.button!=null&&event.button!==0)return;const p=point(event);pointers.set(event.pointerId,p);suppressClick=false;
+    svg.setPointerCapture?.(event.pointerId);
+    if(pointers.size===2){const [a,b]=[...pointers.values()];gesture={distance:Math.max(1,Math.hypot(b.x-a.x,b.y-a.y)),center:{x:(a.x+b.x)/2,y:(a.y+b.y)/2}};drag=null;return;}
+    const target=event.target.closest('[data-graph-node]'),node=target?nodes[Number(target.dataset.graphNode)]:null;
+    drag={id:event.pointerId,node,start:p,previous:p,moved:false,offset:node?{x:(p.x-view.x)/view.k-node.x,y:(p.y-view.y)/view.k-node.y}:null};
+    svg.classList.add('graph-dragging');if(node)start();
+  });
+  svg.addEventListener('pointermove',event=>{
+    if(!pointers.has(event.pointerId))return;const p=point(event);pointers.set(event.pointerId,p);
+    if(pointers.size>=2&&gesture){
+      const [a,b]=[...pointers.values()],distance=Math.max(1,Math.hypot(b.x-a.x,b.y-a.y)),center={x:(a.x+b.x)/2,y:(a.y+b.y)/2};zoom(distance/gesture.distance,gesture.center);view.x+=center.x-gesture.center.x;view.y+=center.y-gesture.center.y;camera();gesture={distance,center};suppressClick=true;return;
+    }
+    if(!drag||drag.id!==event.pointerId)return;
+    if(Math.hypot(p.x-drag.start.x,p.y-drag.start.y)>4)drag.moved=true;if(!drag.moved)return;
+    if(drag.node){drag.node.x=Math.max(40,Math.min(760,(p.x-view.x)/view.k-drag.offset.x));drag.node.y=Math.max(40,Math.min(635,(p.y-view.y)/view.k-drag.offset.y));drag.node.vx=0;drag.node.vy=0;draw();start();}
+    else{view.x+=p.x-drag.previous.x;view.y+=p.y-drag.previous.y;camera();}drag.previous=p;
+  });
+  const release=event=>{pointers.delete(event.pointerId);if(svg.hasPointerCapture?.(event.pointerId))svg.releasePointerCapture(event.pointerId);if(drag?.id===event.pointerId){const finished=drag;suppressClick=finished.moved;drag=null;if(finished.node&&!finished.moved&&event.type==='pointerup'){elements[finished.node.index].focus?.();elements[finished.node.index].dispatchEvent(new MouseEvent('click',{bubbles:true}));}start();}if(gesture){gesture=null;suppressClick=true;}svg.classList.remove('graph-dragging');if(suppressClick)window.setTimeout(()=>{suppressClick=false;},0);};
+  svg.addEventListener('pointerup',release);svg.addEventListener('pointercancel',release);svg.addEventListener('lostpointercapture',event=>{if(pointers.has(event.pointerId))release(event);});
+  svg.querySelectorAll('.graph-avatar-image').forEach(image=>image.addEventListener('error',()=>image.remove()));camera();draw();start();
+}
 async function refreshRecommendationBadge(){
   if(!currentUser)return;try{const result=await api('recommendations/summary');const badge=$('#recommendations-badge');if(badge){badge.textContent=result.pending_count>99?'99+':String(result.pending_count);badge.hidden=!result.pending_count;}}catch{}
 }
@@ -49,20 +129,20 @@ async function renderSocialGraph(){
     if(!result||!host.isConnected)return;
     const grouped=form.elements.group.checked;const nodes=[];const friends=new Map();const groupNodes=new Map();const links=[];
     for(const item of result.items){
-      const code=item.friend.profile_code;if(!friends.has(code)){const node={label:item.friend.display_name,type:'friend',code};friends.set(code,node);nodes.push(node);}
+      const code=item.friend.profile_code;if(!friends.has(code)){const node={label:item.friend.display_name,type:'friend',code,person:item.friend};friends.set(code,node);nodes.push(node);}
       const genre=item.work.genres.split(',').map(x=>x.trim()).find(Boolean)||'Sem gênero';
       const key=grouped?genre+':'+item.relation:(item.node_key||code+':'+item.work.id);
       if(!groupNodes.has(key)){const node={label:grouped?genre:item.work.title,type:'media',relation:item.relation,items:[]};groupNodes.set(key,node);nodes.push(node);}
       const node=groupNodes.get(key);node.items.push(item);if(!links.some(l=>l.from===friends.get(code)&&l.to===node))links.push({from:friends.get(code),to:node,relation:item.relation});
     }
     nodes.forEach((node,i)=>{const angle=2*Math.PI*i/Math.max(nodes.length,1)-Math.PI/2;node.x=400+310*Math.cos(angle);node.y=350+270*Math.sin(angle);node.index=i;});
-    host.innerHTML=`<p>${result.items.length} relações exibidas${result.limited?' · Limite aplicado; refine os filtros para explorar mais.':''}.</p><p class="graph-legend"><span class="graph-want">● Queremos ver</span> <span class="graph-seen">● Já vimos</span> <span class="graph-friend-want">● O amigo quer ver</span></p>${nodes.length?`<div class="graph-scroll"><svg class="social-graph" viewBox="0 0 800 700" role="img" aria-label="Grafo de mídias e amigos. Use os botões abaixo para explorar os mesmos dados."><title>Relações de mídias entre amigos</title>${links.map(link=>`<line x1="${link.from.x}" y1="${link.from.y}" x2="${link.to.x}" y2="${link.to.y}" class="graph-line graph-${link.relation}"/>`).join('')}<circle cx="400" cy="350" r="28" class="graph-self"/><text x="400" y="355" text-anchor="middle">Você</text>${[...friends.values()].map(n=>`<line x1="400" y1="350" x2="${n.x}" y2="${n.y}" class="graph-self-line"/>`).join('')}${nodes.map(node=>`<g class="graph-node" data-graph-node="${node.index}" tabindex="0" role="button" aria-label="${esc(node.label)}"><title>${esc(node.label)}</title><circle cx="${node.x}" cy="${node.y}" r="${node.type==='friend'?20:14}" class="${node.type==='friend'?'graph-friend':'graph-'+node.relation}"/><text x="${node.x}" y="${node.y+34}" text-anchor="middle">${esc(Array.from(node.label).slice(0,20).join(''))}${Array.from(node.label).length>20?'…':''}${node.items&&grouped?' ('+node.items.length+')':''}</text></g>`).join('')}</svg></div><div class="graph-node-buttons">${nodes.map(node=>`<button type="button" class="secondary" data-graph-node="${node.index}">${esc(node.label)}${node.items?' · '+node.items.length:''}</button>`).join('')}</div><div id="graph-selection" class="section"></div>`:empty('Nenhuma relação encontrada','Adicione amigos e ajuste os filtros. As bibliotecas continuam individuais.','')}`;
+    host.innerHTML=`<p>${result.items.length} relações exibidas${result.limited?' · Limite aplicado; refine os filtros para explorar mais.':''}.</p><p class="graph-legend"><span class="graph-want">● Queremos ver</span> <span class="graph-seen">● Já vimos</span> <span class="graph-friend-want">● O amigo quer ver</span></p>${nodes.length?`<div class="graph-tools" role="group" aria-label="Controles do grafo"><button type="button" class="secondary" data-graph-zoom="in" aria-label="Aproximar grafo">＋</button><button type="button" class="secondary" data-graph-zoom="out" aria-label="Afastar grafo">−</button><button type="button" class="secondary" id="graph-reset">Centralizar e reorganizar</button><button type="button" class="secondary" id="graph-motion" aria-pressed="false">Pausar movimento</button><output id="graph-zoom" aria-live="polite">100%</output></div><p class="subtle graph-help">Arraste as fotos e os títulos para organizar. Arraste o fundo para navegar. Use dois dedos ou a roda do mouse para ampliar. Clique em um nó para destacar suas conexões.</p><div class="graph-scroll"><svg class="social-graph" viewBox="0 0 800 700" role="group" aria-label="Grafo interativo de mídias e amigos. Os mesmos dados estão disponíveis nos botões abaixo."><title>Relações de mídias entre amigos</title><g class="graph-viewport">${links.map((link,i)=>`<line data-graph-edge="${i}" x1="${link.from.x}" y1="${link.from.y}" x2="${link.to.x}" y2="${link.to.y}" class="graph-line graph-${link.relation}"/>`).join('')}${[...friends.values()].map(n=>`<line data-graph-self-edge="${n.index}" x1="400" y1="350" x2="${n.x}" y2="${n.y}" class="graph-self-line"/>`).join('')}<g transform="translate(400 350)" class="graph-self-node"><circle r="34" class="graph-self"/>${graphAvatarMarkup(currentUser,'graph-self-photo',30)}<text y="51" text-anchor="middle">Você</text></g>${nodes.map(node=>`<g class="graph-node" data-graph-node="${node.index}" transform="translate(${node.x} ${node.y})" tabindex="0" role="button" aria-label="${esc(node.label)}"><title>${esc(node.label)}</title><circle r="${node.type==='friend'?26:16}" class="${node.type==='friend'?'graph-friend':'graph-'+node.relation}"/>${node.type==='friend'?graphAvatarMarkup(node.person,'graph-photo-'+node.index,23):''}<text y="43" text-anchor="middle">${esc(Array.from(node.label).slice(0,20).join(''))}${Array.from(node.label).length>20?'…':''}${node.items&&grouped?' ('+node.items.length+')':''}</text></g>`).join('')}</g></svg></div><div class="graph-node-buttons">${nodes.map(node=>`<button type="button" class="secondary" data-graph-node="${node.index}">${node.type==='friend'?profileAvatar(node.person):''}${esc(node.label)}${node.items?' · '+node.items.length:''}</button>`).join('')}</div><div id="graph-selection" class="section"></div>`:empty('Nenhuma relação encontrada','Adicione amigos e ajuste os filtros. As bibliotecas continuam individuais.','')}`;
     const select=index=>{
-      const node=nodes[index];if(!node)return;const items=node.type==='friend'?result.items.filter(item=>item.friend.profile_code===node.code):node.items;
+      const node=nodes[index];if(!node)return;highlightGraphNode(host,nodes,links,node);const items=node.type==='friend'?result.items.filter(item=>item.friend.profile_code===node.code):node.items;
       $('#graph-selection').innerHTML=`<h2>${esc(node.label)}</h2><ul class="graph-relations">${items.map(item=>`<li><strong>${esc(item.work.title)}</strong> · ${esc(kinds[item.work.kind])} · ${item.work.year||'Sem ano'}<p>${esc(graphRelationLabels[item.relation])} · <a class="text-link" href="#perfil/${encodeURIComponent(item.friend.profile_code)}">${esc(item.friend.display_name)}</a></p></li>`).join('')}</ul>`;
     };
     host.querySelectorAll('[data-graph-node]').forEach(button=>{button.onclick=()=>select(Number(button.dataset.graphNode));button.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select(Number(button.dataset.graphNode));}};});
-    if(nodes.length)select(nodes.findIndex(n=>n.type==='media'));
+    if(nodes.length){select(nodes.findIndex(n=>n.type==='media'));mountDynamicGraph(host,nodes,links);}
   };
   const load=async()=>{if(busy)return;busy=true;try{
     const params=new URLSearchParams(new FormData(form));params.delete('group');result=await api('social/graph?'+params);if(!host.isConnected)return;
