@@ -575,7 +575,7 @@ test('grafo agrupa gêneros, explora relações e envia filtros com limites',asy
  const item={friend,work:{id:1,title:'Filme em comum',kind:'filme',year:2020,genres:'Ação'},relation:'want',node_key:'media:0'};
  const x=await setup('grafo',[],{graphResult:{items:[item],friends:[friend],genres:['Ação'],limited:true}});t.after(()=>x.dom.window.close());
  await until(()=>x.$('.social-graph'));assert.match(x.$('#social-graph').textContent,/Limite aplicado/);assert.equal(x.$('#social-graph script'),null);
- const form=x.$('#graph-controls');form.elements.group.checked=false;form.elements.group.dispatchEvent(new x.win.Event('change'));
+ const form=x.$('#graph-controls');form.elements.group.value='all';form.elements.group.dispatchEvent(new x.win.Event('change'));
  assert.match(x.$('.graph-node-buttons').textContent,/Filme em comum/);
  x.$('.graph-node-buttons button').click();assert.match(x.$('#graph-selection').textContent,/Filme em comum/);
  form.elements.kind.value='filme';form.elements.friend.value='JKLMNPQR';form.elements.genre.value='Ação';form.elements.limit.value='10';
@@ -638,4 +638,39 @@ test('grafo respeita movimento reduzido, pausa a simulação e aceita zoom com d
  x.$('#graph-motion').click();assert.equal(x.win.pendingGraphFrames(),0);
  const svg=x.$('.social-graph');svg.getBoundingClientRect=()=>({left:0,top:0,width:800,height:700});
  graphPointer(x.win,svg,'pointerdown',300,350,1);graphPointer(x.win,svg,'pointerdown',500,350,2);graphPointer(x.win,svg,'pointermove',600,350,2);assert.equal(x.$('#graph-zoom').textContent,'150%');graphPointer(x.win,svg,'pointerup',300,350,1);graphPointer(x.win,svg,'pointerup',600,350,2);
+});
+
+test('capas do grafo abrem ficha compartilhada com proteção de spoilers',async t=>{
+ const graph=dynamicGraphFixture();graph.items[0].work.cover='/api/profiles/JKLMNPQR/covers/capa.png';
+ const shared={profile:graph.friends[0],works:[{...work(1,'Filme em comum','Ação',''),cover:graph.items[0].work.cover,synopsis:'Sinopse compartilhada'}],sessions:[{id:2,work_id:1,date:'2026-12-01',status:'concluido',rating:4,comment:null,spoiler_hidden:true,contains_spoiler:true}],recommendations:[]};
+ const x=await setup('grafo',[],{graphResult:graph,sharedProfile:shared});t.after(()=>x.dom.window.close());await until(()=>x.$('.graph-cover-image'));
+ assert.equal(x.$('#modal').open,false);assert.equal(x.$('.graph-cover-image').getAttribute('href'),graph.items[0].work.cover);
+ x.$('svg [data-graph-node="1"]').dispatchEvent(new x.win.MouseEvent('click',{bubbles:true}));await until(()=>x.$('#modal').open);assert.match(x.$('#modal-body').textContent,/Sinopse compartilhada/);assert.ok(x.$('[data-reveal-spoiler]'));
+ assert.ok(x.requests.some(r=>r.url==='/api/profiles/JKLMNPQR/works/1'));
+});
+test('capa de obra já cadastrada abre a própria ficha e imagem inválida usa placeholder',async t=>{
+ const graph=dynamicGraphFixture();graph.items[0].local_work_id=1;graph.items[0].work.cover='/covers/local.png';
+ const x=await setup('grafo',[],{graphResult:graph});t.after(()=>x.dom.window.close());await until(()=>x.$('.graph-cover-image'));
+ x.$('.graph-cover-image').dispatchEvent(new x.win.Event('error'));assert.equal(x.$('.graph-cover-image'),null);assert.ok(x.$('.graph-cover-placeholder'));
+ x.$('svg [data-graph-node="1"]').dispatchEvent(new x.win.MouseEvent('click',{bubbles:true}));assert.equal(x.$('#modal').open,true);assert.match(x.$('#modal-body').textContent,/Filme de ação/);assert.ok(x.$('#log-work'));
+ assert.equal(x.requests.filter(r=>r.url.includes('/works/1')&&r.url.startsWith('/api/profiles')).length,0);
+});
+test('agrupamento automático usa quantidade de títulos e permite expandir e reagrupar',async t=>{
+ const graph=dynamicGraphFixture();const first=graph.items[0];graph.items=Array.from({length:13},(_,i)=>({...first,node_key:'media:'+i,work:{...first.work,id:i+1,title:'Título '+i,cover:'/covers/'+i+'.png'}}));
+ const x=await setup('grafo',[],{graphResult:graph});t.after(()=>x.dom.window.close());await until(()=>x.$('.graph-group-symbol'));
+ assert.equal(x.$('.graph-cover-image'),null);assert.match(x.$('.graph-node-buttons').textContent,/13 títulos/);
+ x.$('svg [data-graph-node="1"]').dispatchEvent(new x.win.MouseEvent('click',{bubbles:true}));assert.equal(x.win.document.querySelectorAll('.graph-cover-image').length,13);assert.equal(x.$('#modal').open,false);assert.equal(x.$('#graph-collapse').hidden,false);
+ x.$('#graph-collapse').click();assert.equal(x.$('.graph-cover-image'),null);assert.ok(x.$('.graph-group-symbol'));
+ const form=x.$('#graph-controls');form.elements.group.value='all';form.elements.group.dispatchEvent(new x.win.Event('change'));assert.equal(x.win.document.querySelectorAll('.graph-cover-image').length,13);
+});
+test('modo automático não agrupa até doze títulos e não conta relações repetidas como títulos',async t=>{
+ const graph=dynamicGraphFixture();const first=graph.items[0];graph.items=Array.from({length:24},(_,i)=>({...first,node_key:'media:'+(i%12),work:{...first.work,id:(i%12)+1,title:'Título '+(i%12),cover:'/covers/'+(i%12)+'.png'}}));
+ const x=await setup('grafo',[],{graphResult:graph});t.after(()=>x.dom.window.close());await until(()=>x.$('.graph-cover-image'));
+ assert.equal(x.$('.graph-group-symbol'),null);assert.equal(x.win.document.querySelectorAll('.graph-cover-image').length,12);assert.match(x.$('#social-graph').textContent,/12 títulos/);
+});
+
+test('agrupamento automático mantém gêneros com um título como capas',async t=>{
+ const graph=dynamicGraphFixture();const first=graph.items[0];graph.items=Array.from({length:13},(_,i)=>({...first,node_key:'media:'+i,work:{...first.work,id:i+1,title:'Título '+i,genres:i===0?'Mistério':'Ação',cover:'/covers/'+i+'.png'}}));
+ const x=await setup('grafo',[],{graphResult:graph});t.after(()=>x.dom.window.close());await until(()=>x.$('.graph-group-symbol'));
+ assert.equal(x.win.document.querySelectorAll('.graph-cover-image').length,1);assert.match(x.$('.graph-node-buttons').textContent,/12 títulos/);
 });

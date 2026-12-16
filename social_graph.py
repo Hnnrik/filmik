@@ -1,6 +1,7 @@
 """Relações entre bibliotecas de amigos, sem expor sessões ou listas privadas."""
 from contextlib import closing
 import sqlite3
+import re
 import accounts
 import connections
 import spoilers
@@ -12,7 +13,7 @@ def library_works(path):
     if not path.is_file():return [],False
     with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=20)) as db:
         db.row_factory=sqlite3.Row
-        rows=[dict(r) for r in db.execute('''SELECT w.id,w.title,w.kind,w.year,w.genres,w.creator,w.isbn,w.source,w.source_id,w.status,
+        rows=[dict(r) for r in db.execute('''SELECT w.id,w.title,w.kind,w.year,w.genres,w.creator,w.isbn,w.source,w.source_id,w.status,w.cover,
           (w.status='concluido' OR done.work_id IS NOT NULL) AS completed
           FROM works w LEFT JOIN (SELECT DISTINCT work_id FROM sessions WHERE status='concluido') done
           ON done.work_id=w.id ORDER BY w.id DESC LIMIT ?''', (READ_LIMIT+1,))]
@@ -62,7 +63,11 @@ def build(root,user_id,library,params):
             common_seen=bool(work['completed']) and any(w['completed'] for w in matches)
             rel='want' if common_want else 'seen' if common_seen else 'friend-want' if work['status']=='quero-assistir' else None
             if not rel or (relation!='all' and relation!=rel):continue
-            items.append({'friend':connections.profile(target),'work':{k:work[k] for k in ('id','title','kind','year','genres')},'relation':rel,'_identity':work})
+            valid_cover=re.fullmatch(r'/covers/([a-f0-9]{64}\.(?:jpg|png|webp))',work['cover'] or '')
+            local=matches[0] if matches else None
+            own_cover=local.get('cover','') if local else ''
+            cover=f"/api/profiles/{target['profile_code']}/covers/{valid_cover[1]}" if valid_cover else own_cover if re.fullmatch(r'/covers/[a-f0-9]{64}\.(?:jpg|png|webp)',own_cover or '') else ''
+            items.append({'friend':connections.profile(target),'work':{**{k:work[k] for k in ('id','title','kind','year','genres')},'cover':cover},'local_work_id':local['id'] if local else None,'relation':rel,'_identity':work})
     items.sort(key=lambda x:({'want':0,'seen':1,'friend-want':2}[x['relation']],spoilers.normalized(x['work']['title']),x['friend']['profile_code']))
     media=[];page=items[:limit]
     for item in page:

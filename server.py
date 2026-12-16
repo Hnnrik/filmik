@@ -323,7 +323,10 @@ def shared_profile(target, cover_name=None, viewer_id=None, viewer_library=None,
             return {'id':row['id'],'comment':row['comment']} if row and row['work_id'] in works_by_id else None
         progress=viewer_progress if viewer_progress is not None else spoilers.Progress(viewer_library/'filmik.sqlite3') if viewer_id!=target['id'] and viewer_library else None
         session_where='' if scope_session_ids is None else ' WHERE id IN ('+','.join('?' for _ in scope_session_ids)+')'
-        for row in db.execute('SELECT '+session_fields+' FROM sessions'+session_where+' ORDER BY date DESC,id DESC',() if scope_session_ids is None else tuple(scope_session_ids)):
+        session_args=() if scope_session_ids is None else tuple(scope_session_ids)
+        if scope_session_ids is None and scope_work_ids is not None:
+            session_where=' WHERE work_id IN ('+','.join('?' for _ in scope_work_ids)+')';session_args=tuple(scope_work_ids)
+        for row in db.execute('SELECT '+session_fields+' FROM sessions'+session_where+' ORDER BY date DESC,id DESC',session_args):
             if row['work_id'] not in works_by_id:
                 continue
             entry=dict(row)
@@ -367,7 +370,7 @@ def friends_feed(viewer_id,viewer_library,cursor=None,limit=20,own=False):
 
 def fetch_json(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.19.0', 'Content-Type': 'application/json', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.20.0', 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -462,7 +465,7 @@ def remote_cover(url):
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.19.0', 'Accept': 'image/jpeg,image/png,image/webp'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.20.0', 'Accept': 'image/jpeg,image/png,image/webp'})
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):
@@ -555,6 +558,11 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.reply(direct_recommendations.listing(DATA,self.user['id'],urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)))
             if path=='/api/recommendations/summary':
                 return self.reply(direct_recommendations.summary(DATA,self.user['id']))
+            shared_work_match=re.fullmatch(r'/api/profiles/([^/]+)/works/([1-9][0-9]{0,17})',path)
+            if shared_work_match:
+                target=connections.view_target(DATA,self.user['id'],shared_work_match[1])
+                shared=shared_profile(target,viewer_id=self.user['id'],viewer_library=data_dir(),scope_work_ids={int(shared_work_match[2])})
+                return self.reply(shared if shared['works'] else {'error':'Obra não encontrada.'},200 if shared['works'] else 404)
             social_match=re.fullmatch(r'/api/feed/([^/]+)/(work:[1-9][0-9]{0,17}|session:[1-9][0-9]{0,17})',path)
             if social_match:
                 params=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)

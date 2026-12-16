@@ -149,3 +149,41 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(len(first['items']),30);self.assertEqual(len(second['items']),5)
         self.assertFalse({r['id'] for r in first['items']} & {r['id'] for r in second['items']})
         self.assertEqual(self.request('/api/recommendations?before=999999999999999999999')[0],400)
+
+    def test_graph_covers_and_scoped_work_detail_keep_permissions_and_spoilers(self):
+        import base64,urllib.request
+        png=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aM1sAAAAASUVORK5CYII=')
+        cover=self.request('/api/cover','POST',{'data':base64.b64encode(png).decode()})[1]['cover']
+        work=self.work(title='Ficha do amigo',kind='serie',source='tmdb',source_id='200',cover=cover,lists='Lista secreta')
+        self.session(work,status='assistindo',contains_spoiler=True,comment='SEGREDO PRINCIPAL',episode_end=10)
+        other=self.work(title='Outra ficha',kind='filme')
+        self.session(other,comment='COMENTÁRIO DE OUTRA OBRA')
+        self.viewer();self.approve()
+        self.work(title='Outra identidade',kind='filme')
+        mine=self.work(title='Minha ficha',kind='serie',source='tmdb',source_id='200')
+        # Use a wanting friend activity to include the series in the graph again.
+        self.cookie=self.owner_cookie;self.session(work,status='quero-assistir');self.cookie=self.viewer_cookie
+        item=next(i for i in self.request('/api/social/graph')[1]['items'] if i['work']['id']==work)
+        self.assertEqual(item['local_work_id'],mine)
+        self.assertEqual(item['work']['cover'],self.url_profile+'/covers/'+cover.split('/')[-1])
+        with urllib.request.urlopen(urllib.request.Request(self.url+item['work']['cover'],headers={'Cookie':self.cookie})) as response:
+            self.assertEqual(response.read(),png)
+        endpoint=self.url_profile+'/works/'+str(work)
+        status,shared=self.request(endpoint);self.assertEqual(status,200,shared)
+        self.assertEqual([w['id'] for w in shared['works']],[work])
+        self.assertTrue(all(s['work_id']==work for s in shared['sessions']))
+        text=json.dumps(shared);self.assertNotIn('Lista secreta',text);self.assertNotIn('SEGREDO PRINCIPAL',text);self.assertNotIn('COMENTÁRIO DE OUTRA OBRA',text)
+        self.assertEqual(self.request(self.url_profile+'/works/99999')[0],404)
+        self.assertEqual(self.request(endpoint,authenticated=False)[0],401)
+        self.request('/api/connections/friends','DELETE',{'code':self.owner['profile_code']})
+        self.assertEqual(self.request(endpoint)[0],403)
+
+    def test_graph_uses_own_cover_when_matching_friend_has_none(self):
+        import base64
+        work=self.work(title='Sem capa',kind='livro',year=2020)
+        self.viewer();self.approve()
+        encoded='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aM1sAAAAASUVORK5CYII='
+        cover=self.request('/api/cover','POST',{'data':encoded})[1]['cover']
+        mine=self.work(title='Sem capa',kind='livro',year=2020,cover=cover)
+        item=self.request('/api/social/graph')[1]['items'][0]
+        self.assertEqual(item['work']['cover'],cover);self.assertEqual(item['local_work_id'],mine)
