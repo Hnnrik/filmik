@@ -22,6 +22,7 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
   const social={profile:{display_name:'Administrador',profile_code:'ABCDEFGH'},incoming:[],outgoing:[],friends:[],following:[],followers:[],notifications:[],unread_count:0,...authOptions.connections};
   const foundProfile=authOptions.profile||{display_name:'Amigo',profile_code:'JKLMNPQR'};
   const mediaReviews=structuredClone(authOptions.mediaReviews||[]);
+  const feedSocial=structuredClone(authOptions.feedSocial||{likes:0,liked:false,comments:[],next_before:null});
   const settings={};
   const requests=[];
   win.fetch=async(url,options={})=>{
@@ -33,6 +34,13 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
     else if(url==='/api/account/avatar'){user={...user,avatar_url:options.method==='DELETE'?'':'/api/avatars/ABCDEFGH?v=nova'};result={user};}
     else if(url==='/api/account/profile'){user={...user,display_name:body.display_name};result={user};}
     else if(url==='/api/feed'||url.startsWith('/api/feed?'))result=(authOptions.feedPages||[])[url.includes('?')?1:0]||{items:[],next_cursor:null};
+    else if(url.startsWith('/api/feed/')){
+      if(url.endsWith('/like')){feedSocial.liked=options.method==='PUT';feedSocial.likes=feedSocial.liked?1:0;}
+      if(url.endsWith('/comments')&&options.method==='POST')feedSocial.comments.push({id:99,author:{display_name:'Eu',profile_code:'ABCDEFGH'},text:body.text,spoiler_hidden:false,can_delete:true});
+      if(url.endsWith('/comments')&&options.method==='DELETE')feedSocial.comments=feedSocial.comments.filter(c=>c.id!==body.id);
+      if(url.endsWith('/reveal')){const c=feedSocial.comments.find(c=>c.id===body.id);c.text='Revelação <script>segura</script>';c.spoiler_hidden=false;}
+      result=structuredClone(feedSocial);
+    }
     else if(url==='/api/users')result=[];
     else if(url==='/api/admin/media/summary')result={pending_count:mediaReviews.filter(item=>item.reviewed_at==null).length};
     else if(url.startsWith('/api/admin/media?'))result={pending_count:mediaReviews.filter(item=>item.reviewed_at==null).length,items:mediaReviews.filter(item=>url.endsWith('all')||item.reviewed_at==null)};
@@ -520,3 +528,23 @@ test('mês, ano e tudo filtram totais e gráfico, inclusive fevereiro bissexto e
   change('#stats-kind','livro');assert.equal(x.$('.stat strong').textContent,'0');assert.doesNotMatch(x.$('#stats-content').innerHTML,/NaN|Infinity/);
   change('#stats-period','week');assert.equal(x.$('#stats-date').hidden,false);assert.equal(x.win.document.querySelectorAll('.bar-wrap').length,7);
 });
+
+ test('feed permite curtir, comentar e excluir sem interpretar HTML',async t=>{
+  const item={event_key:'work:1',occurred_at:1700000000000,kind:'work',actor:{display_name:'Amigo',profile_code:'JKLMNPQR'},work:work(1,'Filme','',''),status:'quero-assistir',session:null};
+  const x=await setup('feed',[],{feedPages:[{items:[item],next_cursor:null}]});t.after(()=>x.dom.window.close());
+  await until(()=>x.$('.feed-like')?.textContent.includes('0'));
+  x.$('.feed-like').click();await until(()=>x.$('.feed-like').getAttribute('aria-pressed')==='true');
+  x.$('.feed-comments-toggle').click();await until(()=>!x.$('.feed-discussion').hidden&&!x.$('.feed-comment-form button').disabled);
+  x.$('.feed-comment-form textarea').value='<img src=x onerror=alert(1)>';
+  x.$('.feed-comment-form').dispatchEvent(new x.dom.window.Event('submit',{bubbles:true,cancelable:true}));
+  await until(()=>x.$('[data-comment="99"]')&&!x.$('.feed-comment-form button').disabled);assert.equal(x.$('.feed-comment-text img'),null);assert.match(x.$('.feed-comment-text').textContent,/<img/);
+  x.$('.feed-delete-comment').click();await until(()=>!x.$('[data-comment="99"]'));
+  assert.ok(x.requests.some(r=>r.url.endsWith('/work:1/comments')&&r.method==='POST'));
+ });
+ test('comentário com spoiler no feed exige escolha para revelar',async t=>{
+  const item={event_key:'work:1',occurred_at:1700000000000,kind:'work',actor:{display_name:'Amigo',profile_code:'JKLMNPQR'},work:work(1,'Filme','',''),status:'quero-assistir',session:null};
+  const x=await setup('feed',[],{feedPages:[{items:[item],next_cursor:null}],feedSocial:{likes:0,liked:false,next_before:null,comments:[{id:7,author:{display_name:'Outro',profile_code:'NPQRSTUV'},text:null,spoiler_hidden:true,can_delete:false}]}});t.after(()=>x.dom.window.close());
+  await until(()=>x.$('.feed-reveal'));assert.equal(x.$('.feed-comment-text'),null);
+  x.$('.feed-comments-toggle').click();await until(()=>!x.$('.feed-discussion').hidden&&!x.$('.feed-comment-form button').disabled);
+  x.$('.feed-reveal').click();await until(()=>x.$('.feed-comment-text'));assert.match(x.$('.feed-comment-text').textContent,/Revelação/);assert.equal(x.$('.feed-comment-text script'),null);
+ });

@@ -21,6 +21,7 @@ import spoilers
 import media_admin
 import avatars
 import activity
+import feed_social
 import catalogs
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -335,10 +336,14 @@ def shared_profile(target, cover_name=None, viewer_id=None, viewer_library=None,
     return result
 
 
-def friends_feed(viewer_id,viewer_library,cursor=None,limit=20):
+def friends_feed(viewer_id,viewer_library,cursor=None,limit=20,own=False):
     before=activity.decode_cursor(cursor);items=[]
     progress=spoilers.Progress(viewer_library/'filmik.sqlite3')
-    for friend in connections.friend_targets(DATA,viewer_id):
+    targets=connections.friend_targets(DATA,viewer_id)
+    if own:
+        with accounts.connect(DATA) as db:
+            targets=[dict(db.execute('SELECT profile_code FROM users WHERE id=? AND active=1',(viewer_id,)).fetchone())]
+    for friend in targets:
         try:target=connections.view_target(DATA,viewer_id,friend['profile_code'])
         except connections.Forbidden:continue
         database=accounts.library(DATA,target)/'filmik.sqlite3'
@@ -360,7 +365,7 @@ def friends_feed(viewer_id,viewer_library,cursor=None,limit=20):
 
 def fetch_json(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.16.0', 'Content-Type': 'application/json', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.17.0', 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -455,7 +460,7 @@ def remote_cover(url):
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.16.0', 'Accept': 'image/jpeg,image/png,image/webp'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.17.0', 'Accept': 'image/jpeg,image/png,image/webp'})
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):
@@ -542,9 +547,14 @@ class Handler(SimpleHTTPRequestHandler):
         if not self.authorized(admin=path in ('/api/settings', '/api/users') or path.startswith('/api/admin/')):
             return
         try:
+            social_match=re.fullmatch(r'/api/feed/([^/]+)/(work:[1-9][0-9]{0,17}|session:[1-9][0-9]{0,17})',path)
+            if social_match:
+                params=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                before=params.get('before',[None])[0]
+                return self.reply(feed_social.interact(DATA,self.user['id'],*social_match.groups(),raw={'before':int(before) if before is not None else None}))
             if path=='/api/feed':
                 params=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-                return self.reply(friends_feed(self.user['id'],data_dir(),params.get('cursor',[''])[0]))
+                return self.reply(friends_feed(self.user['id'],data_dir(),params.get('cursor',[''])[0],own=params.get('own',[''])[0]=='1'))
             avatar_match=re.fullmatch(r'/api/avatars/([A-Za-z2-9]{8})',path)
             if avatar_match:
                 photo=avatars.read(DATA,avatar_match[1])
@@ -667,6 +677,9 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.auth_action(path, raw)
             if not self.authorized(admin=path == '/api/settings' or path.startswith('/api/users') or path.startswith('/api/admin/')):
                 return
+            social_match=re.fullmatch(r'/api/feed/([^/]+)/(work:[1-9][0-9]{0,17}|session:[1-9][0-9]{0,17})/(like|comments|reveal)',path)
+            if social_match:
+                return self.reply(feed_social.interact(DATA,self.user['id'],social_match[1],social_match[2],self.command,social_match[3],raw))
             if path=='/api/account/avatar' and self.command in ('POST','DELETE'):
                 return self.reply(avatars.update(DATA,self.user['id'],raw,remove=self.command=='DELETE'))
             if path=='/api/account/profile' and self.command=='PUT':

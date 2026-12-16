@@ -21,6 +21,15 @@ def init_schema(db):
       session_id INTEGER REFERENCES sessions(id) ON DELETE CASCADE,
       kind TEXT NOT NULL CHECK(kind IN ('work','session')), occurred_at INTEGER NOT NULL, status TEXT)''')
     db.execute('CREATE INDEX IF NOT EXISTS activity_order ON activity_events(occurred_at,event_key)')
+    db.execute('''CREATE TABLE IF NOT EXISTS activity_likes (
+      event_key TEXT NOT NULL REFERENCES activity_events(event_key) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL, PRIMARY KEY(event_key,user_id))''')
+    db.execute('''CREATE TABLE IF NOT EXISTS activity_comments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_key TEXT NOT NULL REFERENCES activity_events(event_key) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL, text TEXT NOT NULL, spoiler INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL)''')
+    db.execute('CREATE INDEX IF NOT EXISTS activity_comments_event ON activity_comments(event_key,id)')
     if not db.execute("SELECT 1 FROM settings WHERE key='activity_seeded'").fetchone():
         backfill(db)
         db.execute("INSERT INTO settings VALUES ('activity_seeded','1')")

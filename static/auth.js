@@ -23,23 +23,44 @@ function feedVerb(kind,status){
 }
 async function renderFriendsFeed(){
   $('#page').innerHTML=heading('Feed dos amigos','O que seus amigos querem conhecer, estão acompanhando e concluíram.','<button id="refresh-feed" type="button" class="secondary">Atualizar feed</button>')+'<div id="feed-items" aria-live="polite"></div><div class="actions"><button id="more-feed" type="button" class="secondary" hidden>Carregar mais</button></div>';
+  const ownToggle=document.createElement('button');ownToggle.type='button';ownToggle.className='secondary';ownToggle.textContent='Minhas atividades';ownToggle.setAttribute('aria-pressed','false');$('#refresh-feed').after(ownToggle);let own=false;
   const host=$('#feed-items'),more=$('#more-feed'),refreshButton=$('#refresh-feed');let next=null,loading=false;const seen=new Set();
   const load=async(reset=false)=>{
     if(loading)return;loading=true;more.disabled=true;refreshButton.disabled=true;
     if(reset){next=null;seen.clear();host.innerHTML='';}
     try{
-      const result=await api('feed'+(next?'?cursor='+encodeURIComponent(next):''));if(!host.isConnected)return;
+      const result=await api('feed'+(own?'?own=1':'')+(next?(own?'&':'?')+'cursor='+encodeURIComponent(next):''));if(!host.isConnected)return;
       for(const item of result.items){
         const key=item.actor.profile_code+':'+item.event_key;if(seen.has(key))continue;seen.add(key);
         const article=document.createElement('article');article.className='feed-event';article.dataset.feedEvent=key;
         article.innerHTML=`<div class="connection-row"><a class="feed-actor" href="#perfil/${encodeURIComponent(item.actor.profile_code)}">${profileAvatar(item.actor)}<strong>${esc(item.actor.display_name)}</strong></a><small class="subtle">${esc(new Date(item.occurred_at).toLocaleString('pt-BR'))}</small></div><p class="feed-action">${esc(item.actor.display_name)} ${esc(feedVerb(item.work.kind,item.status))}</p><div class="feed-work">${item.work.cover?`<img src="${esc(item.work.cover)}" alt="Capa de ${esc(item.work.title)}" loading="lazy">`:''}<div><h3>${esc(item.work.title)}</h3><p class="subtle">${esc(kinds[item.work.kind])} · ${item.work.year||'Sem ano'}</p><a class="text-link" href="#perfil/${encodeURIComponent(item.actor.profile_code)}">Ver perfil do amigo</a></div></div>${item.session?`<div class="section"><p class="subtle">${esc(dateLabel(item.session.date))} · ${esc(sessionActivity(item.session,item.work))}</p>${item.session.rating!=null?`<p>★ ${score(item.session.rating)} / 5</p>`:''}${sharedSessionComment(item.session)}</div>`:''}`;
-        host.append(article);bindSpoilerComments(article,item.actor.profile_code);
+        host.append(article);bindSpoilerComments(article,item.actor.profile_code);mountFeedSocial(article,item);
       }
       next=result.next_cursor;more.hidden=!next;
-      if(!seen.size)host.innerHTML=empty('Seu feed começa com seus amigos','As atividades dos amigos aparecerão aqui.','')+'<a class="text-link" href="#conexoes">Encontrar amigos</a>';
+      if(!seen.size&&own)host.innerHTML=empty('Nenhuma atividade ainda','Adicione uma obra ou registre uma sessão para começar.','');
+      if(!seen.size&&!own)host.innerHTML=empty('Seu feed começa com seus amigos','As atividades dos amigos aparecerão aqui.','')+'<a class="text-link" href="#conexoes">Encontrar amigos</a>';
     }catch(error){if(host.isConnected)toast(error.message);}finally{loading=false;if(more.isConnected)more.disabled=false;if(refreshButton.isConnected)refreshButton.disabled=false;}
   };
-  more.onclick=()=>load();refreshButton.onclick=()=>load(true);await load();
+  ownToggle.onclick=()=>{if(loading)return;own=!own;ownToggle.textContent=own?'Atividades dos amigos':'Minhas atividades';ownToggle.setAttribute('aria-pressed',String(own));load(true);};more.onclick=()=>load();refreshButton.onclick=()=>load(true);await load();
+}
+function mountFeedSocial(article,item){
+  const box=document.createElement('section');box.className='feed-social section';article.append(box);
+  const url='feed/'+encodeURIComponent(item.actor.profile_code)+'/'+item.event_key;let state=null,before=null,busy=false;
+  box.innerHTML='<div class="actions"><button type="button" class="secondary feed-like" aria-pressed="false">♡ Curtir</button><button type="button" class="secondary feed-comments-toggle" aria-expanded="false">Comentários</button></div><div class="feed-discussion" hidden><button type="button" class="text-link feed-older" hidden>Comentários anteriores</button><div class="feed-comment-list"></div><form class="feed-comment-form"><label>Seu comentário<textarea name="text" maxlength="2000" required rows="3"></textarea></label><label><input type="checkbox" name="spoiler"> Contém spoiler</label><button type="submit" class="primary">Comentar</button><p class="form-message" role="alert"></p></form></div>';
+  const like=box.querySelector('.feed-like'),toggle=box.querySelector('.feed-comments-toggle'),discussion=box.querySelector('.feed-discussion'),list=box.querySelector('.feed-comment-list'),form=box.querySelector('form'),older=box.querySelector('.feed-older');
+  const paint=result=>{
+    state=result;if(!box.isConnected)return;
+    like.textContent=(state.liked?'♥ Curtido':'♡ Curtir')+' · '+state.likes;like.setAttribute('aria-pressed',String(state.liked));older.hidden=!state.next_before;
+    list.innerHTML=state.comments.map(c=>`<div class="feed-comment" data-comment="${c.id}"><div class="feed-actor">${profileAvatar(c.author)}<strong>${esc(c.author.display_name)}</strong></div>${c.spoiler_hidden?'<button type="button" class="text-link feed-reveal">Mostrar comentário com spoiler</button>':`<p class="feed-comment-text">${esc(c.text)}</p>`}${c.can_delete?'<button type="button" class="text-link feed-delete-comment">Excluir comentário</button>':''}</div>`).join('')||'<p class="subtle">Nenhum comentário nesta página.</p>';
+  };
+  const run=async(action)=>{if(busy)return;busy=true;like.disabled=true;form.querySelector('button').disabled=true;try{await action();}catch(e){form.querySelector('.form-message').textContent=e.message;toast(e.message);}finally{busy=false;like.disabled=false;form.querySelector('button').disabled=false;}};
+  const load=()=>api(url+(before?'?before='+before:'')).then(paint);
+  like.onclick=()=>run(async()=>{if(!state)await load();await api(url+'/like',state.liked?'DELETE':'PUT',{});await load();});
+  toggle.onclick=()=>run(async()=>{discussion.hidden=!discussion.hidden;toggle.setAttribute('aria-expanded',String(!discussion.hidden));if(!discussion.hidden)await load();});
+  older.onclick=()=>run(async()=>{before=state.next_before;await load();});
+  form.onsubmit=event=>{event.preventDefault();run(async()=>{await api(url+'/comments','POST',{text:form.elements.text.value,spoiler:form.elements.spoiler.checked});before=null;await load();form.reset();form.querySelector('.form-message').textContent='Comentário publicado.';});};
+  list.onclick=event=>{const row=event.target.closest('[data-comment]');if(!row)return;const id=Number(row.dataset.comment);if(event.target.closest('.feed-delete-comment'))run(async()=>{await api(url+'/comments','DELETE',{id});await load();});if(event.target.closest('.feed-reveal'))run(async()=>{paint(await api(url+'/reveal','POST',{id,before}));});};
+  load().catch(()=>{like.textContent='♡ Curtir';});
 }
 async function prepareProfilePhoto(file){
   if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>10*1024*1024)throw new Error('Escolha uma imagem JPG, PNG ou WebP de até 10 MB.');
