@@ -293,6 +293,16 @@ function bindSpoilerComments(root,code){
 function showSharedWorkDetail(shared,work){
       const sessions=shared.sessions.filter(session=>session.work_id===work.id);
       showModal(work.title,`<div class="detail"><div class="poster">${work.cover?`<img src="${esc(work.cover)}" alt="Capa de ${esc(work.title)}">`:`<span class="placeholder">${esc(work.title)}</span>`}</div><div><h3>${esc(work.title)}</h3><p class="subtle">${esc(kinds[work.kind]||work.kind)} · ${work.year||'Sem ano'}</p><span class="pill">${esc(statusLabel(work.kind,work.status))}</span>${work.creator?`<p>${esc(work.creator)}</p>`:''}<p class="subtle">${esc(work.genres||'')}</p>${work.platform?`<p class="subtle">Plataformas: ${esc(work.platform)}</p>`:''}<p class="synopsis">${esc(work.synopsis)}</p></div></div><section class="section"><h3>Sessões e comentários de ${esc(shared.profile.display_name)}</h3>${sessions.length?sessions.map(session=>`<article class="entry"><div class="entry-date">${esc(dateLabel(session.date))}</div><div class="entry-content"><p class="subtle">${esc(sessionActivity(session,work))}</p>${session.status?`<p class="subtle">${esc(statusLabel(work.kind,session.status))}</p>`:''}<p>${session.rating!=null?'★ '+score(session.rating)+' / 5':'Sem avaliação'}</p>${sharedSessionComment(session)}</div></article>`).join(''):`<p class="subtle">Nenhuma sessão registrada para esta obra.</p>`}</section>`);
+      if(shared.profile.profile_code!==currentUser.profile_code){
+        const actions=document.createElement('div');actions.className='actions';
+        const button=document.createElement('button');button.id='add-shared-work';button.type='button';button.className='primary';
+        const label=statusesFor(work.kind)['quero-assistir'];button.textContent=label;actions.append(button);$('#modal-body .detail').after(actions);
+        button.onclick=async()=>{button.disabled=true;button.textContent='Adicionando…';try{
+          const result=await api('profiles/'+encodeURIComponent(shared.profile.profile_code)+'/works/'+work.id+'/add','POST',{});
+          data=await api('state');if(!button.isConnected)return;button.disabled=false;button.textContent='Abrir minha ficha';button.onclick=()=>detail(result.work_id);
+          toast(result.already_exists?'Esta obra já está na sua biblioteca.':'Obra adicionada à sua biblioteca.');
+        }catch(error){if(button.isConnected){button.disabled=false;button.textContent=label;}toast(error.message);}};
+      }
       bindSpoilerComments($('#modal-body'),shared.profile.profile_code);
 }
 let graphWorkRequest=0;

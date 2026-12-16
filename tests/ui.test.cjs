@@ -72,6 +72,10 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
     else if(url==='/api/connections/summary')result={unread_count:social.unread_count};
     else if(url==='/api/connections')result=structuredClone(social);
     else if(url.startsWith('/api/profiles?code='))result={profile:foundProfile,relationship:authOptions.relationship||'none'};
+    else if(url.startsWith('/api/profiles/')&&url.endsWith('/add')){
+      const shared=authOptions.sharedProfile;const original=shared.works.find(w=>w.id===Number(url.split('/').at(-2)));
+      const id=Math.max(...state.works.map(w=>w.id))+1;state.works.push({...original,id,status:'quero-assistir',lists:'',rating:null,review:''});result={work_id:id,already_exists:false};
+    }
     else if(url.startsWith('/api/profiles/')&&url.endsWith('/reveal')){
       if(authOptions.revealError)return {ok:false,status:403,json:async()=>({error:authOptions.revealError})};
       result={id:Number(url.split('/').at(-2)),comment:authOptions.revealedComment||'Comentário revelado'};
@@ -673,4 +677,16 @@ test('agrupamento automático mantém gêneros com um título como capas',async 
  const graph=dynamicGraphFixture();const first=graph.items[0];graph.items=Array.from({length:13},(_,i)=>({...first,node_key:'media:'+i,work:{...first.work,id:i+1,title:'Título '+i,genres:i===0?'Mistério':'Ação',cover:'/covers/'+i+'.png'}}));
  const x=await setup('grafo',[],{graphResult:graph});t.after(()=>x.dom.window.close());await until(()=>x.$('.graph-group-symbol'));
  assert.equal(x.win.document.querySelectorAll('.graph-cover-image').length,1);assert.match(x.$('.graph-node-buttons').textContent,/12 títulos/);
+});
+
+test('ficha compartilhada do grafo adiciona obra com um clique e permite abrir a própria ficha',async t=>{
+ const graph=dynamicGraphFixture();graph.items[0].work.kind='livro';graph.items[0].work.id=40;
+ const shared={profile:graph.friends[0],works:[{...work(40,'Livro do amigo','Drama',''),kind:'livro',synopsis:'Sinopse do livro'}],sessions:[],recommendations:[]};
+ const x=await setup('grafo',[],{graphResult:graph,sharedProfile:shared});t.after(()=>x.dom.window.close());await until(()=>x.$('.graph-cover-placeholder'));
+ x.$('svg [data-graph-node="1"]').dispatchEvent(new x.win.MouseEvent('click',{bubbles:true}));await until(()=>x.$('#add-shared-work'));
+ assert.equal(x.$('#add-shared-work').textContent,'Quero ler');x.$('#add-shared-work').click();assert.equal(x.$('#add-shared-work').disabled,true);
+ await until(()=>x.$('#add-shared-work')?.textContent==='Abrir minha ficha');
+ assert.ok(x.requests.some(r=>r.url==='/api/profiles/JKLMNPQR/works/40/add'&&r.method==='POST'));
+ assert.equal(x.state.works.filter(w=>w.title==='Livro do amigo').length,1);assert.equal(x.state.works.at(-1).status,'quero-assistir');
+ x.$('#add-shared-work').click();assert.ok(x.$('#log-work'));assert.match(x.$('#modal-body').textContent,/Livro do amigo/);
 });

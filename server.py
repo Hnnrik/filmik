@@ -23,6 +23,7 @@ import avatars
 import activity
 import feed_social
 import social_graph
+import shared_media
 import direct_recommendations
 import catalogs
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -370,7 +371,7 @@ def friends_feed(viewer_id,viewer_library,cursor=None,limit=20,own=False):
 
 def fetch_json(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.20.0', 'Content-Type': 'application/json', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.21.0', 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -465,7 +466,7 @@ def remote_cover(url):
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.20.0', 'Accept': 'image/jpeg,image/png,image/webp'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.21.0', 'Accept': 'image/jpeg,image/png,image/webp'})
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):
@@ -698,6 +699,11 @@ class Handler(SimpleHTTPRequestHandler):
                 with connect() as db:
                     work=db.execute('SELECT * FROM works WHERE id=?',(work_id,)).fetchone()
                     return self.reply(direct_recommendations.send(DATA,self.user['id'],raw,dict(work) if work else None))
+            import_match=re.fullmatch(r'/api/profiles/([^/]+)/works/([1-9][0-9]{0,17})/add',path)
+            if import_match and self.command=='POST':
+                with connect() as db:
+                    result=shared_media.add(DATA,self.user['id'],import_match[1],int(import_match[2]),db,FIELDS,clean_work,register_tags,save_cover)
+                return self.reply(result)
             recommendation_match=re.fullmatch(r'/api/recommendations/([1-9][0-9]{0,17})/respond',path)
             if recommendation_match and self.command=='POST':
                 def copy_recommended_cover(sender_id,cover):
