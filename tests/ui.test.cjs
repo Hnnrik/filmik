@@ -826,3 +826,20 @@ test('nova obra na criação do clube preserva nome descrição e data',async t=
  assert.equal(x.$('#f-name').value,'Meu clube');assert.equal(x.$('#club-description').value,'Uma descrição');assert.equal(x.$('#f-release_date').value,'2027-03-05');assert.equal(x.$('#club-work').value,'4');assert.equal(x.$('#club-search').value,'Obra inédita');
  x.$('#club-form').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));await until(()=>x.requests.some(r=>r.url==='/api/clubs'&&r.method==='POST'));const request=x.requests.find(r=>r.url==='/api/clubs'&&r.method==='POST');assert.equal(request.body.work_id,4);assert.equal(request.body.release_date,'2027-03-05');
 });
+
+test('sessão pesquisa obra e atualiza episódios sem perder data nota ou comentário',async t=>{
+ const series={...work(4,'Série alvo','Drama','','assistindo'),kind:'serie',total_episodes:20};
+ const x=await setup('biblioteca',[series],{sessions:[{id:1,work_id:4,date:'2026-12-01',season:2,episode_start:1,episode_end:5,status_order:1,rewatch:false}]});t.after(()=>x.dom.window.close());
+ x.$('[data-work="1"]').click();x.$('#log-work').click();x.$('#f-date').value='2027-01-01';x.$('#f-comment').value='Meu comentário';x.$('[data-star="4"]').click();
+ x.$('#session-search').value='serie alvo';x.$('#session-search').dispatchEvent(new x.win.Event('input'));x.$('#session-option-0').click();
+ assert.equal(x.$('#session-work').value,'4');assert.equal(x.$('#episode-fields').hidden,false);assert.equal(x.$('#f-season').value,'2');assert.equal(x.$('#f-episode_start').value,'6');assert.equal(x.$('#session-status').value,'assistindo');
+ assert.equal(x.$('#f-date').value,'2027-01-01');assert.equal(x.$('#f-comment').value,'Meu comentário');
+ x.$('#session-form').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));await until(()=>x.requests.some(r=>r.url==='/api/sessions'));
+ const request=x.requests.find(r=>r.url==='/api/sessions');assert.equal(request.body.work_id,'4');assert.equal(request.body.episode_start,'6');assert.equal(request.body.rating,'4');assert.equal(request.body.comment,'Meu comentário');
+});
+test('sessão não salva a seleção antiga quando a busca não tem uma obra escolhida',async t=>{
+ const x=await setup();t.after(()=>x.dom.window.close());x.$('[data-work="1"]').click();x.$('#log-work').click();
+ x.$('#session-search').value='Título inexistente';x.$('#session-search').dispatchEvent(new x.win.Event('input'));assert.equal(x.$('#session-work').value,'');
+ x.$('#session-form').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));await until(()=>x.$('#session-form .form-message').textContent.includes('Selecione uma obra'));
+ assert.equal(x.requests.filter(r=>r.url==='/api/sessions').length,0);
+});
