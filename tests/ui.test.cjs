@@ -843,3 +843,12 @@ test('sessão não salva a seleção antiga quando a busca não tem uma obra esc
  x.$('#session-form').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));await until(()=>x.$('#session-form .form-message').textContent.includes('Selecione uma obra'));
  assert.equal(x.requests.filter(r=>r.url==='/api/sessions').length,0);
 });
+
+
+test('diário destaca data, nota e comentário seguro sem perder edição da sessão',async t=>{
+ const x=await setup('diario',[],{sessions:[{id:91,work_id:1,date:'2026-12-16',status:'concluido',rating:4.5,comment:'Uma opinião <script>segura</script>\nCom duas linhas.',contains_spoiler:true}]});t.after(()=>x.dom.window.close());
+ const card=x.$('.session-card-diary');assert.ok(card);assert.equal(card.querySelector('time').dateTime,'2026-12-16');assert.equal(card.querySelector('time strong').textContent,'16');
+ assert.match(card.querySelector('.session-rating').textContent,/4,5/);assert.match(card.querySelector('.session-badges').textContent,/spoiler/);
+ assert.match(card.querySelector('.session-comment').textContent,/<script>segura<\/script>/);assert.equal(card.querySelector('.session-comment script'),null);
+ assert.equal(card.querySelector('.session-cover').dataset.work,'1');card.querySelector('[data-edit-session]').click();assert.ok(x.$('#session-form'));assert.equal(x.$('#f-comment').value,'Uma opinião <script>segura</script>\nCom duas linhas.');
+});

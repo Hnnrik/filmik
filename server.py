@@ -42,7 +42,7 @@ EXTRA_COLUMNS = {'creator': 'TEXT DEFAULT ""', 'publisher': 'TEXT DEFAULT ""', '
                  'edition': 'TEXT DEFAULT ""', 'platform': 'TEXT DEFAULT ""', 'album_title': 'TEXT DEFAULT ""',
                  'total_pages': 'INTEGER DEFAULT 0', 'total_tracks': 'INTEGER DEFAULT 0', 'duration_seconds': 'INTEGER DEFAULT 0', 'tracklist': 'TEXT DEFAULT ""'}
 FIELDS += tuple(EXTRA_COLUMNS)
-PUBLIC_FILES = frozenset(('/', '/index.html', '/style.css', '/fonts.css', '/app.js', '/auth.js', '/clubs.js', '/icon.svg', '/pwa.js', '/sw.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/icon-maskable-512.png', '/icons/apple-touch-icon.png'))
+PUBLIC_FILES = frozenset(('/icon-amber.svg', '/icons/icon-amber-192.png', '/icons/icon-amber-512.png', '/icons/icon-amber-maskable-512.png', '/icons/apple-touch-icon-amber.png', '/', '/index.html', '/style.css', '/fonts.css', '/app.js', '/auth.js', '/clubs.js', '/icon.svg', '/pwa.js', '/sw.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/icon-maskable-512.png', '/icons/apple-touch-icon.png'))
 
 
 _library = ContextVar('filmik_library', default=None)
@@ -382,7 +382,7 @@ def friends_feed(viewer_id,viewer_library,cursor=None,limit=20,own=False):
 
 def fetch_json(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.27.0', 'Content-Type': 'application/json', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.28.0', 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -477,7 +477,7 @@ def remote_cover(url):
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.27.0', 'Accept': 'image/jpeg,image/png,image/webp'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.28.0', 'Accept': 'image/jpeg,image/png,image/webp'})
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):

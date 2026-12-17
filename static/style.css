@@ -76,7 +76,7 @@ label { color: #d6c8b7; }
   background: linear-gradient(180deg, #1d1813, #15120f 72%); overflow: hidden;
 }
 .sidebar .brand { justify-content: center; font-size: 25px; letter-spacing: -1px; }
-.brand img { filter: hue-rotate(-52deg) saturate(.9); border-radius: 9px; }
+.brand img { filter: none; border-radius: 9px; }
 .sidebar .eyebrow { text-align: center; font-size: 10px; margin: 13px 0 26px; letter-spacing: 1.8px; }
 .sidebar nav { flex: 1; min-height: 0; overflow-y: auto; align-content: start; padding: 3px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 nav a, .side-bottom>a { border: 1px solid transparent; min-height: 45px; padding: 10px 13px; border-radius: 11px; font-size: 14px; }
@@ -306,3 +306,18 @@ body.auth-screen #page { max-width: none; }
 .club-round .eyebrow { display: block; margin: 0 0 16px; color: var(--accent); }
 .star-options button { color: #b19f8c; }
 .star-options button.filled, .star-options button:hover { color: #f6c76b; }
+
+/* Diário: data, obra e opinião com uma hierarquia própria. */
+.session-card{display:grid;grid-template-columns:64px 64px minmax(0,1fr) auto;align-items:start;gap:18px;padding:22px;margin:0 0 16px;border:1px solid var(--line);border-radius:20px;background:var(--panel);box-shadow:0 8px 24px #00000014}
+.session-card-compact{grid-template-columns:64px minmax(0,1fr) auto}
+.session-card .entry-date{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:0;padding:10px 4px;border-radius:12px;background:var(--accent-soft);color:var(--accent);text-align:center}
+.session-card .entry-date strong{font-size:27px;line-height:1;font-variant-numeric:tabular-nums}
+.session-card .entry-date span{font-size:11px;text-transform:uppercase;letter-spacing:.04em}
+.session-cover{display:grid;place-items:center;width:64px;height:92px;overflow:hidden;border-radius:10px;background:var(--surface-raised);color:var(--accent);border:1px solid var(--line);text-decoration:none}
+.session-cover img{width:100%;height:100%;object-fit:cover}
+.session-card .entry-content{min-width:0}.session-card h3{margin:0 0 8px;line-height:1.3;overflow-wrap:anywhere}.session-card h3 a{color:var(--text);text-decoration:none}.session-card h3 a:hover{color:var(--accent)}
+.session-meta{display:flex;align-items:center;flex-wrap:wrap;gap:10px}.session-rating{display:inline-flex;align-items:baseline;gap:4px;color:var(--accent);font-weight:700;white-space:nowrap}.session-rating small{color:var(--muted);font-weight:400}
+.session-badges{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}.session-badges .pill{margin:0;font-size:11px}
+.session-card .entry-actions{display:flex;flex-direction:row;gap:4px}.session-card .entry-actions .icon-button{min-width:44px;min-height:44px}
+.session-comment{grid-column:1/-1;margin:0;padding-top:16px;border-top:1px solid var(--line);color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.75}
+@media(max-width:700px){.session-card{grid-template-columns:48px 48px minmax(0,1fr);gap:12px;padding:16px;border-radius:16px}.session-card-compact{grid-template-columns:48px minmax(0,1fr)}.session-cover{width:48px;height:72px}.session-card .entry-date strong{font-size:24px}.session-card .entry-date span{font-size:9px}.session-card .entry-actions{grid-column:1/-1;justify-content:flex-end}.session-card h3{font-size:16px}.session-meta .subtle{font-size:12px}.session-comment{padding-top:12px}}

@@ -58,3 +58,12 @@ test('navegação usa rede sem cache; offline mostra somente mensagem genérica'
   const offline=worker(async()=>{throw new Error('rede indisponível');});offline.fetch({request,respondWith:value=>result=value});const response=await result;
   assert.equal(response.status,503);assert.equal(response.headers.get('cache-control'),'no-store');assert.match(await response.text(),/Tentar novamente/);
 });
+
+
+test('manifest e atalho Apple usam novos ícones âmbar nos tamanhos anunciados',()=>{
+ const manifest=JSON.parse(fs.readFileSync(path.join(root,'static/manifest.webmanifest'),'utf8'));
+ assert.equal(manifest.id,'/');
+ for(const icon of manifest.icons){assert.match(icon.src,/amber/);const png=fs.readFileSync(path.join(root,'static',icon.src));assert.equal(png.toString('ascii',1,4),'PNG');assert.equal(png.readUInt32BE(16),Number(icon.sizes.split('x')[0]));assert.equal(png.readUInt32BE(20),Number(icon.sizes.split('x')[1]));}
+ const html=fs.readFileSync(path.join(root,'static/index.html'),'utf8');assert.match(html,/apple-touch-icon-amber.png/);assert.match(html,/icon-amber.svg/);
+ assert.match(fs.readFileSync(path.join(root,'static/icon-amber.svg'),'utf8'),/#ffb454/);
+});

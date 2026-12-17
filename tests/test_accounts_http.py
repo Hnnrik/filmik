@@ -206,7 +206,7 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(manifest['name'],'Intencine')
         self.assertEqual(manifest['display'],'standalone')
         self.assertEqual(manifest['scope'],'/')
-        for icon in manifest['icons']+[{'src':'/icons/apple-touch-icon.png','sizes':'180x180'}]:
+        for icon in manifest['icons']+[{'src':'/icons/apple-touch-icon-amber.png','sizes':'180x180'}]:
             with urllib.request.urlopen(self.url+icon['src']) as response:
                 content=response.read()
                 self.assertEqual(response.headers.get_content_type(),'image/png')
