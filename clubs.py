@@ -35,6 +35,8 @@ def init_schema(db):
         'CREATE INDEX IF NOT EXISTS club_member_user ON club_members(user_id,status)',
         'CREATE INDEX IF NOT EXISTS club_participant_user ON club_participants(user_id,work_id)',
     ):db.execute(sql)
+    from club_voting import init_schema as init_voting
+    init_voting(db)
 
 
 def init_library(db):
@@ -183,6 +185,13 @@ def release_date(raw):
     return date
 
 
+def insert_round(db,club_id,metadata,date,previous):
+    round_id=db.execute('INSERT INTO club_rounds(club_id,number,work_json,release_date,created_at) VALUES (?,?,?,?,?)',
+      (club_id,previous['number']+1 if previous else 1,json.dumps(metadata,ensure_ascii=False),date,now())).lastrowid
+    db.execute("INSERT INTO club_participants(round_id,user_id) SELECT ?,m.user_id FROM club_members m JOIN users u ON u.id=m.user_id WHERE m.club_id=? AND m.status='member' AND u.active=1",(round_id,club_id))
+    return round_id
+
+
 def start_round(root,user_id,club_id,raw,library_db,copy_art):
     work=source_work(library_db,raw);date=release_date(raw)
     metadata={key:work.get(key,'') for key in META};metadata['cover']=copy_art(work.get('cover') or '')
@@ -191,9 +200,11 @@ def start_round(root,user_id,club_id,raw,library_db,copy_art):
         if club['archived']:raise ValueError('Este clube está arquivado.')
         previous=db.execute('SELECT * FROM club_rounds WHERE club_id=? ORDER BY id DESC LIMIT 1',(club_id,)).fetchone()
         if previous and not released(db,previous):raise ValueError('A rodada atual precisa ser liberada antes de iniciar outra.')
-        round_id=db.execute('INSERT INTO club_rounds(club_id,number,work_json,release_date,created_at) VALUES (?,?,?,?,?)',
-          (club_id,previous['number']+1 if previous else 1,json.dumps(metadata,ensure_ascii=False),date,now())).lastrowid
-        db.execute("INSERT INTO club_participants(round_id,user_id) SELECT ?,m.user_id FROM club_members m JOIN users u ON u.id=m.user_id WHERE m.club_id=? AND m.status='member' AND u.active=1",(round_id,club_id))
+        import club_voting
+        cycle=previous['id'] if previous else 0
+        if club_voting.has_open(db,club_id,cycle):raise ValueError('Há sugestões em votação. Encerre a votação para escolher a próxima obra.')
+        round_id=insert_round(db,club_id,metadata,date,previous)
+        db.execute("UPDATE club_suggestions SET status='closed' WHERE club_id=? AND cycle_round_id=? AND status='open'",(club_id,cycle))
         # The selecting member already owns this work; other participants prepare their copy on opening the round.
         db.execute('UPDATE club_participants SET work_id=?,identity=? WHERE round_id=? AND user_id=?',(work['id'],fingerprint(metadata),round_id,user_id))
         return {'id':round_id}

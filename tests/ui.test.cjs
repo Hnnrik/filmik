@@ -33,7 +33,7 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
   const mediaReviews=structuredClone(authOptions.mediaReviews||[]);
   const feedSocial=structuredClone(authOptions.feedSocial||{likes:0,liked:false,comments:[],next_before:null});
   const directRecs=structuredClone(authOptions.directRecs||[]);
-  const clubList=structuredClone(authOptions.clubList||[]),clubInfo=structuredClone(authOptions.clubInfo||null);
+  const clubList=structuredClone(authOptions.clubList||[]),clubInfo=structuredClone(authOptions.clubInfo||null),clubVoting=structuredClone(authOptions.clubVoting||{items:[],voted_count:0,member_count:2,winner_id:null,tied:false,can_finalize:false,last_result:null});
   const settings={};
   const requests=[];
   win.fetch=async(url,options={})=>{
@@ -55,6 +55,13 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
     else if(url==='/api/clubs/summary')result={pending_count:clubList.filter(c=>c.status==='invited').length};
     else if(url==='/api/clubs'&&options.method==='POST')result={id:1};
     else if(url==='/api/clubs')result={items:structuredClone(clubList)};
+    else if(/^\/api\/clubs\/\d+\/voting$/.test(url))result=structuredClone(clubVoting);
+    else if(/^\/api\/clubs\/\d+\/suggestions$/.test(url)&&options.method==='POST')result={id:1,existing:false};
+    else if(/^\/api\/clubs\/\d+\/suggestions\/\d+$/.test(url)){clubVoting.items=clubVoting.items.filter(item=>item.id!==Number(url.split('/')[5]));result={ok:true};}
+    else if(/^\/api\/clubs\/\d+\/vote$/.test(url)){
+      clubVoting.items.forEach(item=>{if(item.my_vote){item.votes--;item.my_vote=false;}});const item=clubVoting.items.find(item=>item.id===body.suggestion_id);if(options.method==='PUT'){item.votes++;item.my_vote=true;}result={ok:true};
+    }
+    else if(/^\/api\/clubs\/\d+\/voting\/start$/.test(url))result={id:2};
     else if(/^\/api\/clubs\/\d+(?:\?before=.*)?$/.test(url))result=structuredClone(clubInfo);
     else if(/^\/api\/clubs\/\d+\/rounds\/\d+\/prepare$/.test(url))result={work_id:1};
     else if(/^\/api\/clubs\/\d+\/rounds\/\d+\/complete$/.test(url)){
@@ -738,4 +745,34 @@ test('sessão de clube bloqueada no perfil não oferece revelação',async t=>{
  const shared={profile:{display_name:'Amigo',profile_code:'JKLMNPQR'},works:[work(1,'Obra','','')],sessions:[{id:1,work_id:1,date:'2026-12-16',comment:null,rating:null,club_locked:true,spoiler_hidden:false,contains_spoiler:true}],recommendations:[]};
  const x=await setup('perfil/JKLMNPQR',[],{sharedProfile:shared});t.after(()=>x.dom.window.close());await until(()=>x.$('[data-shared-work]'));x.$('[data-shared-work]').click();
  assert.match(x.$('#modal-body').textContent,/aguardam a data e a conclusão de todos/);assert.equal(x.$('[data-reveal-spoiler]'),null);
+});
+
+function votingFixture(){return {items:[{id:31,work:{title:'Livro sugerido',kind:'livro',year:2020},author:{display_name:'Amigo'},reason:'Uma boa leitura <script>literal</script>',cover:'',votes:0,my_vote:false,can_remove:true},{id:32,work:{title:'Jogo sugerido',kind:'jogo',year:2021},author:{display_name:'Outro'},reason:'Para jogar juntos',cover:'',votes:0,my_vote:false,can_remove:false}],winner_id:null,tied:false,can_finalize:false,voted_count:0,member_count:2,last_result:null};}
+test('membros sugerem obra da biblioteca sem esperar a rodada terminar',async t=>{
+ const x=await setup('clubes/1',[],{clubInfo:clubFixture(false)});t.after(()=>x.dom.window.close());await until(()=>x.$('#club-suggest'));
+ x.$('#club-suggest').click();x.$('#suggestion-reason').value='Para acompanhar juntos';x.$('#club-suggestion-form').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));
+ await until(()=>x.requests.some(r=>r.url==='/api/clubs/1/suggestions'&&r.method==='POST'));
+ const request=x.requests.find(r=>r.url==='/api/clubs/1/suggestions'&&r.method==='POST');assert.equal(request.body.work_id,1);assert.equal(request.body.reason,'Para acompanhar juntos');
+});
+test('votação permite escolher trocar e retirar o próprio voto',async t=>{
+ const x=await setup('clubes/1',[],{clubInfo:clubFixture(true),clubVoting:votingFixture()});t.after(()=>x.dom.window.close());await until(()=>x.$('[data-club-vote="31"]'));
+ assert.equal(x.$('#club-voting-panel script'),null);assert.equal(x.$('#club-new-round').disabled,true);
+ x.$('[data-club-vote="31"]').click();await until(()=>x.$('[data-club-vote="31"]')?.getAttribute('aria-pressed')==='true');
+ x.$('[data-club-vote="32"]').click();await until(()=>x.$('[data-club-vote="32"]')?.getAttribute('aria-pressed')==='true');assert.equal(x.$('[data-club-vote="31"]').getAttribute('aria-pressed'),'false');
+ x.$('[data-club-vote="32"]').click();await until(()=>x.$('[data-club-vote="32"]')?.getAttribute('aria-pressed')==='false');assert.ok(x.requests.some(r=>r.url==='/api/clubs/1/vote'&&r.method==='DELETE'));
+ x.$('[data-club-withdraw="31"]').click();await until(()=>!x.$('[data-club-suggestion="31"]'));
+});
+test('criador encerra votação com vencedora e data da nova rodada',async t=>{
+ const voting=votingFixture();voting.items=voting.items.slice(0,1);voting.items[0].votes=2;voting.winner_id=31;voting.can_finalize=true;voting.voted_count=2;
+ const x=await setup('clubes/1',[],{clubInfo:clubFixture(true),clubVoting:voting});t.after(()=>x.dom.window.close());await until(()=>x.$('#club-finalize-vote'));
+ assert.equal(x.$('#club-finalize-vote').disabled,false);x.$('#club-finalize-vote').click();assert.match(x.$('#club-vote-start').textContent,/Livro sugerido/);
+ x.$('#f-release_date').value='2027-01-02';x.$('#club-vote-start').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));await until(()=>x.requests.some(r=>r.url==='/api/clubs/1/voting/start'));
+ const request=x.requests.find(r=>r.url==='/api/clubs/1/voting/start');assert.equal(request.body.suggestion_id,31);assert.equal(request.body.release_date,'2027-01-02');
+});
+test('empate bloqueia encerramento e membro comum não vê a ação de encerrar',async t=>{
+ const voting=votingFixture();voting.tied=true;voting.items.forEach(item=>item.votes=1);
+ const x=await setup('clubes/1',[],{clubInfo:clubFixture(true),clubVoting:voting});t.after(()=>x.dom.window.close());await until(()=>x.$('#club-finalize-vote'));
+ assert.equal(x.$('#club-finalize-vote').disabled,true);assert.match(x.$('#club-voting-panel').textContent,/Empate na liderança/);
+ const info=clubFixture(true);info.club.is_owner=false;
+ const member=await setup('clubes/1',[],{clubInfo:info,clubVoting:voting});t.after(()=>member.dom.window.close());await until(()=>member.$('#club-suggest'));assert.equal(member.$('#club-finalize-vote'),null);
 });

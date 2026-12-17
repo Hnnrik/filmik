@@ -25,6 +25,7 @@ import feed_social
 import social_graph
 import shared_media
 import clubs
+import club_voting
 import direct_recommendations
 import catalogs
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -380,7 +381,7 @@ def friends_feed(viewer_id,viewer_library,cursor=None,limit=20,own=False):
 
 def fetch_json(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.22.0', 'Content-Type': 'application/json', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.23.0', 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -475,7 +476,7 @@ def remote_cover(url):
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.22.0', 'Accept': 'image/jpeg,image/png,image/webp'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.23.0', 'Accept': 'image/jpeg,image/png,image/webp'})
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):
@@ -577,6 +578,13 @@ class Handler(SimpleHTTPRequestHandler):
                 with accounts.connect(DATA) as db:
                     count=db.execute("SELECT COUNT(*) FROM club_members m JOIN clubs c ON c.id=m.club_id WHERE m.user_id=? AND m.status='invited' AND c.archived=0",(self.user['id'],)).fetchone()[0]
                 return self.reply({'pending_count':count})
+            vote_match=re.fullmatch(r'/api/clubs/([1-9][0-9]{0,17})/voting',path)
+            if vote_match:return self.reply(club_voting.result(DATA,self.user['id'],int(vote_match[1])))
+            proposal_cover=re.fullmatch(r'/api/clubs/([1-9][0-9]{0,17})/suggestions/([1-9][0-9]{0,17})/cover',path)
+            if proposal_cover:
+                file=club_voting.cover(DATA,self.user['id'],int(proposal_cover[1]),int(proposal_cover[2]))
+                if not file:return self.reply({'error':'Capa não encontrada.'},404)
+                content=file.read_bytes();self.send_response(200);self.send_header('Content-Type',self.guess_type(str(file)));self.send_header('Content-Length',str(len(content)));self.end_headers();self.wfile.write(content);return
             club_match=re.fullmatch(r'/api/clubs/([1-9][0-9]{0,17})',path)
             if club_match:
                 query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query);before=int(query.get('before',[str(2**63-1)])[0])
@@ -744,6 +752,19 @@ class Handler(SimpleHTTPRequestHandler):
                     round_result=clubs.start_round(DATA,self.user['id'],result['id'],raw,db,copy_club_art)
                     clubs.prepare(DATA,self.user['id'],result['id'],round_result['id'],db,clean_work,register_tags,save_cover)
                 return self.reply(result)
+            vote_action=re.fullmatch(r'/api/clubs/([1-9][0-9]{0,17})/(suggestions|vote|voting/start)(?:/([1-9][0-9]{0,17}))?',path)
+            if vote_action:
+                club_id=int(vote_action[1]);action=vote_action[2];sid=vote_action[3]
+                if action=='suggestions' and not sid and self.command=='POST':
+                    with connect() as db:result=club_voting.suggest(DATA,self.user['id'],club_id,raw,db,copy_club_art)
+                    return self.reply(result)
+                if action=='suggestions' and sid and self.command=='DELETE':return self.reply(club_voting.withdraw(DATA,self.user['id'],club_id,int(sid)))
+                if action=='vote' and not sid and self.command in ('PUT','DELETE'):return self.reply(club_voting.vote(DATA,self.user['id'],club_id,raw,remove=self.command=='DELETE'))
+                if action=='voting/start' and not sid and self.command=='POST':
+                    result=club_voting.start(DATA,self.user['id'],club_id,raw)
+                    with connect() as db:clubs.prepare(DATA,self.user['id'],club_id,result['id'],db,clean_work,register_tags,save_cover)
+                    return self.reply(result)
+                return self.reply({'error':'Método inválido.'},405)
             club_action=re.fullmatch(r'/api/clubs/([1-9][0-9]{0,17})/(members|membership|rounds|archive)',path)
             if club_action:
                 club_id=int(club_action[1]);action=club_action[2]
