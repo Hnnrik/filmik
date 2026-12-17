@@ -2,7 +2,7 @@
 function clubToday(){return new Date(Date.now()-3*60*60*1000).toISOString().slice(0,10);}
 async function refreshClubsBadge(){
   if(!currentUser)return;
-  try{const result=await api('clubs/summary'),badge=$('#clubs-badge');if(badge){badge.textContent=result.pending_count>99?'99+':String(result.pending_count);badge.hidden=!result.pending_count;}}catch{}
+  try{const result=await api('clubs/summary'),badge=$('#clubs-badge');if(badge){const invites=Number(result.pending_count)||0,unread=Number(result.unread_count)||0,total=invites+unread;badge.textContent=total>99?'99+':String(total);badge.hidden=!total;badge.setAttribute('aria-label',invites+' convites e '+unread+' avisos não lidos');}}catch{}
 }
 function clubRoundForm(clubId=null){
   if(!data.works.length){toast('Adicione uma obra à biblioteca para escolher para o clube.');return;}
@@ -16,8 +16,8 @@ function clubRoundForm(clubId=null){
 async function renderClubs(){
   const parts=location.hash.slice(1).split('/');
   if(parts[1]&&/^[1-9][0-9]{0,17}$/.test(parts[1]))return renderClub(Number(parts[1]),/^[1-9][0-9]{0,17}$/.test(parts[2]||'')?Number(parts[2]):null);
-  $('#page').innerHTML=heading('Clubes','Escolham uma obra, acompanhem juntos e liberem as opiniões quando todos terminarem.','<button type="button" class="primary" id="new-club">Criar clube</button>')+'<div id="clubs-list" aria-live="polite">Carregando…</div>';
-  $('#new-club').onclick=()=>clubRoundForm();const host=$('#clubs-list');
+  $('#page').innerHTML=heading('Clubes','Escolham uma obra, acompanhem juntos e liberem as opiniões quando todos terminarem.','<button type="button" class="primary" id="new-club">Criar clube</button>')+'<section id="club-notifications-panel" class="settings-panel"></section><div id="clubs-list" aria-live="polite">Carregando…</div>';
+  $('#new-club').onclick=()=>clubRoundForm();const host=$('#clubs-list');mountClubNotifications($('#club-notifications-panel'));
   try{
     const result=await api('clubs');if(!host.isConnected)return;
     host.innerHTML=result.items.length?'<div class="list-grid">'+result.items.map(club=>`<article class="settings-panel club-card"><h2>${esc(club.name)}</h2><p class="subtle">Criado por ${esc(club.owner.display_name)}${club.archived?' · Arquivado':''}</p><p>${esc(club.description)}</p>${club.work_title?`<p><strong>${esc(club.work_title)}</strong></p><p class="subtle">Data de liberação: ${esc(dateLabel(club.release_date))}</p>`:''}${club.status==='invited'?`<p class="subtle">Ao aceitar, você entra no clube e compartilha as sessões vinculadas às rodadas com seus membros após a liberação. A obra atual será adicionada à sua biblioteca se ainda não estiver lá.</p><div class="actions"><button class="primary" type="button" data-club-answer="accept" data-club="${club.id}" ${club.archived?'disabled':''}>Aceitar convite</button><button class="secondary" type="button" data-club-answer="decline" data-club="${club.id}">Recusar</button></div>`:`<a class="text-link" href="#clubes/${club.id}">Abrir clube →</a>`}</article>`).join('')+'</div>':empty('Seu próximo encontro começa aqui','Crie um clube e convide amigos para acompanhar uma obra juntos.','');
@@ -75,11 +75,32 @@ async function renderClub(clubId,selectedRound=null){
   }catch(error){if(location.hash===hash)pageHost.innerHTML='<a class="text-link" href="#clubes">← Todos os clubes</a>'+empty('Não foi possível abrir o clube',error.message,'');}
 }
 
-function clubSuggestionForm(clubId,reload){
-  if(!data.works.length){toast('Adicione uma obra à sua biblioteca antes de sugerir.');return;}
-  showModal('Sugerir para a próxima rodada',`<form id="club-suggestion-form"><label for="suggestion-work">Obra da sua biblioteca</label><select id="suggestion-work" name="work_id">${data.works.map(work=>`<option value="${work.id}">${esc(work.title)} · ${esc(kinds[work.kind])}</option>`).join('')}</select><label for="suggestion-reason">Por que acompanhar esta obra? (sem spoilers)</label><textarea id="suggestion-reason" name="reason" maxlength="1000" rows="3"></textarea><p class="subtle">Até cinco sugestões suas e 30 no total por votação. Sugerir não adiciona a obra às bibliotecas dos outros membros.</p><div class="actions"><button type="submit" class="primary">Enviar sugestão</button></div><p class="form-message" role="alert"></p></form>`);
-  $('#club-suggestion-form').onsubmit=event=>{event.preventDefault();submit(event.target,async()=>{const values=Object.fromEntries(new FormData(event.target));values.work_id=Number(values.work_id);const result=await api('clubs/'+clubId+'/suggestions','POST',values);closeModal();await reload();toast(result.existing?'Essa obra já está entre as sugestões.':'Sugestão enviada.');});};
+function clubSuggestionForm(clubId,reload,state={}){
+  const initial=Object.hasOwn(state,'selectedId')?data.works.find(w=>w.id===state.selectedId):data.works[0];let chosen=initial||null,found=[],active=-1;
+  showModal('Sugerir para a próxima rodada',`<form id="club-suggestion-form"><label for="suggestion-search">Pesquise na sua biblioteca</label><input id="suggestion-search" type="search" role="combobox" aria-autocomplete="list" aria-controls="suggestion-options" aria-expanded="true" autocomplete="off" maxlength="200" value="${esc(state.query??initial?.title??'')}" placeholder="Digite o título, autor ou gênero…"><label for="suggestion-kind">Tipo de mídia</label><select id="suggestion-kind"><option value="">Todos os tipos</option>${Object.entries(kinds).map(([key,label])=>`<option value="${key}" ${state.kind===key?'selected':''}>${esc(label)}</option>`).join('')}</select><input type="hidden" id="suggestion-work" name="work_id" value="${chosen?.id||''}"><div id="suggestion-options" role="listbox" aria-label="Obras encontradas"></div><p id="suggestion-selected" class="subtle" role="status"></p><button type="button" class="secondary" id="suggestion-add-work">＋ Adicionar nova obra</button><label for="suggestion-reason">Por que acompanhar esta obra? (sem spoilers)</label><textarea id="suggestion-reason" name="reason" maxlength="1000" rows="3">${esc(state.reason||'')}</textarea><p class="subtle">Até cinco sugestões suas e 30 no total por votação. Sugerir não adiciona a obra às bibliotecas dos outros membros.</p><div class="actions"><button type="submit" class="primary">Enviar sugestão</button></div><p class="form-message" role="alert"></p></form>`);
+  const form=$('#club-suggestion-form'),input=$('#suggestion-search'),type=$('#suggestion-kind'),options=$('#suggestion-options'),value=$('#suggestion-work'),status=$('#suggestion-selected');
+  const select=work=>{chosen=work;value.value=work.id;input.value=work.title;status.textContent='Selecionada: '+work.title;input.focus();options.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');$('.form-message',form).textContent='';};
+  const draw=()=>{
+    const query=tagKey(input.value);const matches=data.works.filter(work=>(!type.value||work.kind===type.value)&&tagKey([work.title,work.creator,work.genres,work.year].filter(Boolean).join(' ')).includes(query));found=matches.slice(0,20);active=-1;
+    options.hidden=false;input.setAttribute('aria-expanded','true');input.removeAttribute('aria-activedescendant');
+    options.innerHTML=found.map((work,index)=>`<button type="button" role="option" id="suggestion-option-${index}" aria-selected="${chosen?.id===work.id}" data-suggestion-option="${index}"><strong>${esc(work.title)}</strong><small>${esc(kinds[work.kind])} · ${work.year||'Sem ano'}${work.creator?' · '+esc(work.creator):''}</small></button>`).join('')+(matches.length>20?'<p class="subtle">Mostrando 20 resultados. Continue digitando para refinar.</p>':'')||'<p class="subtle">Nenhuma obra encontrada. Use Adicionar nova obra para buscar nos catálogos ou cadastrar.</p>';
+    options.querySelectorAll('[data-suggestion-option]').forEach(button=>button.onclick=()=>select(found[Number(button.dataset.suggestionOption)]));
+    status.textContent=chosen?'Selecionada: '+chosen.title:'Selecione uma obra nas opções ou adicione uma nova.';
+  };
+  const clear=()=>{chosen=null;value.value='';draw();};input.oninput=clear;type.onchange=clear;input.onfocus=()=>{draw();input.select();};
+  input.onkeydown=event=>{
+    if(event.key==='Escape'){options.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');return;}
+    if(['ArrowDown','ArrowUp'].includes(event.key)&&found.length){event.preventDefault();if(options.hidden)draw();active=active<0?(event.key==='ArrowDown'?0:found.length-1):(active+(event.key==='ArrowDown'?1:-1)+found.length)%found.length;input.setAttribute('aria-activedescendant','suggestion-option-'+active);options.querySelectorAll('[data-suggestion-option]').forEach((button,index)=>button.setAttribute('aria-selected',String(index===active)));options.querySelector('#suggestion-option-'+active)?.scrollIntoView?.({block:'nearest'});}
+    if(event.key==='Enter'&&!options.hidden&&found.length){event.preventDefault();select(found[Math.max(0,active)]);}
+  };
+  $('#suggestion-add-work').onclick=()=>{
+    const saved={selectedId:chosen?.id||0,query:input.value,reason:$('#suggestion-reason').value,kind:type.value};
+    const back=()=>clubSuggestionForm(clubId,reload,saved);
+    addWork({query:input.value.trim(),kind:type.value||chosen?.kind||'filme',onCancel:back,onSaved:id=>{const work=data.works.find(w=>w.id===id);clubSuggestionForm(clubId,reload,{...saved,selectedId:id,query:work?.title||saved.query,kind:work?.kind||saved.kind});}});
+  };
+  form.onsubmit=event=>{event.preventDefault();submit(form,async()=>{if(!chosen||Number(value.value)!==chosen.id)throw new Error('Selecione uma obra nas opções ou adicione uma nova.');const result=await api('clubs/'+clubId+'/suggestions','POST',{work_id:chosen.id,reason:$('#suggestion-reason').value});closeModal();await reload();toast(result.existing?'Essa obra já está entre as sugestões.':'Sugestão enviada.');});};draw();
 }
+
 function mountClubVoting(clubId,info,voting,reload){
   const host=$('#club-voting-panel'),club=info.club;
   host.innerHTML=`<div class="club-voting-heading"><h2>Escolha da próxima rodada</h2><button id="club-suggest" type="button" class="primary" ${club.archived?'disabled':''}>Sugerir obra</button></div><p class="subtle">Cada membro tem um voto, que pode trocar ou retirar. As sugestões e os votos podem ser feitos enquanto a rodada atual está em andamento.</p><p><strong>${voting.voted_count}</strong> de ${voting.member_count} membros votaram.</p>${voting.tied?'<p class="club-release">Empate na liderança. O grupo precisa desempatar para iniciar a próxima rodada.</p>':''}${voting.items.length?`<div class="club-suggestions">${voting.items.map(item=>`<article class="club-suggestion" data-club-suggestion="${item.id}">${item.cover?`<img class="club-suggestion-cover" src="${esc(item.cover)}" alt="Capa de ${esc(item.work.title)}" loading="lazy">`:''}<div><h3>${esc(item.work.title)}${voting.winner_id===item.id?' <span class="pill">Mais votada</span>':''}</h3><p class="subtle">${esc(kinds[item.work.kind])} · ${item.work.year||'Sem ano'} · Sugerida por ${esc(item.author.display_name)}</p>${item.reason?`<p class="review">${esc(item.reason)}</p>`:''}<p><strong>${item.votes}</strong> ${item.votes===1?'voto':'votos'}</p><div class="actions"><button type="button" class="${item.my_vote?'primary':'secondary'}" data-club-vote="${item.id}" aria-pressed="${item.my_vote}" ${club.archived?'disabled':''}>${item.my_vote?'Retirar meu voto':'Votar'}</button>${item.can_remove?`<button type="button" class="text-link danger" data-club-withdraw="${item.id}">Retirar sugestão</button>`:''}</div></div></article>`).join('')}</div>`:'<p class="subtle">Nenhuma sugestão nesta votação. Escolham títulos que gostariam de acompanhar juntos.</p>'}${club.is_owner?`<div class="actions"><button type="button" id="club-finalize-vote" class="primary" ${voting.can_finalize?'':'disabled'}>Encerrar votação e iniciar rodada</button></div><p class="subtle">O criador pode encerrar quando a rodada atual estiver liberada, houver pelo menos um voto e uma única obra mais votada. Não é necessário esperar o voto de todos.</p>`:'<p class="subtle">O criador do clube encerra a votação depois da liberação da rodada atual.</p>'}${voting.items.length?'<p class="subtle">Com sugestões abertas, a próxima rodada deve ser escolhida pela votação.</p>':''}${voting.last_result?`<p class="subtle">Última escolha por votação: <strong>${esc(voting.last_result.title)}</strong> · ${voting.last_result.votes} ${voting.last_result.votes===1?'voto':'votos'}.</p>`:''}`;
@@ -91,4 +112,28 @@ function mountClubVoting(clubId,info,voting,reload){
     showModal('Encerrar votação',`<form id="club-vote-start"><h3>${esc(winner.work.title)}</h3><p>${winner.votes} votos · ${voting.voted_count} de ${voting.member_count} membros votaram.</p><p>A votação será encerrada agora, mesmo que ainda faltem votos. Esta obra será usada na próxima rodada.</p>${field('Data de liberação das opiniões (Brasília, UTC−3)','release_date',clubToday(),'date',`required min="${clubToday()}" max="2200-12-31"`)}<div class="actions"><button type="submit" class="primary">Confirmar próxima rodada</button></div><p class="form-message" role="alert"></p></form>`);
     $('#club-vote-start').onsubmit=event=>{event.preventDefault();submit(event.target,async()=>{const result=await api('clubs/'+clubId+'/voting/start','POST',{suggestion_id:winner.id,release_date:$('#f-release_date').value});closeModal();location.hash='#clubes/'+clubId+'/'+result.id;});};
   };
+}
+
+async function mountClubNotifications(host){
+  if(!host)return;
+  host.innerHTML='<div class="connection-heading"><h2>Avisos dos clubes</h2><div class="actions"><button type="button" class="secondary" id="refresh-club-notifications">Atualizar avisos</button><button type="button" class="secondary" id="read-club-notifications" disabled>Marcar todos como lidos</button></div></div><div id="club-notification-items" aria-live="polite"></div><button id="more-club-notifications" type="button" class="secondary" hidden>Avisos anteriores</button>';
+  const list=host.querySelector('#club-notification-items'),read=host.querySelector('#read-club-notifications'),more=host.querySelector('#more-club-notifications');let before=null,through=null,busy=false;
+  const load=async()=>{if(busy)return;busy=true;more.disabled=true;try{
+    const result=await api('clubs/notifications'+(before?'?before='+before:''));if(!host.isConnected)return;
+    if(through==null&&result.items.length)through=result.items[0].id;
+    read.disabled=!result.unread_count;
+    for(const note of result.items){
+      const item=document.createElement('a');item.className='club-notification'+(note.read?' is-read':'');item.dataset.clubNotification=note.id;
+      item.href='#clubes/'+note.club_id+(note.round_id?'/'+note.round_id:'');
+      const message=note.kind==='suggestion'?note.actor_name+' sugeriu “'+note.title+'”':note.kind==='vote_ended'?'A votação terminou: “'+note.title+'” foi escolhida':'Nova rodada: “'+note.title+'”';
+      item.innerHTML=`<strong>${esc(note.club_name)}</strong><span>${esc(message)}</span><small class="subtle">${esc(new Date(note.created_at).toLocaleString('pt-BR'))}${note.read?'':' · Não lido'}</small>`;
+      item.onclick=async event=>{if(event.ctrlKey||event.metaKey)return;event.preventDefault();try{await api('clubs/notifications/read','POST',{id:note.id});refreshClubsBadge();location.hash=item.getAttribute('href');}catch(error){toast(error.message);}};
+      list.append(item);
+    }
+    if(!list.children.length)list.innerHTML='<p class="subtle">Novas sugestões, resultados de votação e rodadas aparecerão aqui.</p>';
+    before=result.next_before;more.hidden=!before;
+  }catch(error){if(host.isConnected)list.textContent=error.message;}finally{busy=false;if(more.isConnected)more.disabled=false;}};
+  read.onclick=async()=>{if(!through)return;read.disabled=true;try{await api('clubs/notifications/read','POST',{through_id:through});host.querySelectorAll('[data-club-notification]').forEach(item=>{item.classList.add('is-read');const small=item.querySelector('small');small.textContent=small.textContent.replace(' · Não lido','');});refreshClubsBadge();}catch(error){toast(error.message);read.disabled=false;}};
+  host.querySelector('#refresh-club-notifications').onclick=()=>{if(busy)return;before=null;through=null;list.innerHTML='';load();};
+  more.onclick=load;await load();
 }

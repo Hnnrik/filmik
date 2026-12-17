@@ -4,6 +4,7 @@ import accounts
 import clubs
 import connections
 import spoilers
+import club_notifications
 
 
 def init_schema(db):
@@ -79,6 +80,7 @@ def suggest(root,user_id,club_id,raw,library_db,copy_art):
         work={k:source.get(k,'') for k in clubs.META};work['cover']=copy_art(source.get('cover') or '')
         sid=db.execute('INSERT INTO club_suggestions(club_id,cycle_round_id,author_id,source_work_id,work_json,reason,created_at) VALUES (?,?,?,?,?,?,?)',
           (club_id,cycle,user_id,source['id'],json.dumps(work,ensure_ascii=False),reason.strip(),clubs.now())).lastrowid
+        club_notifications.emit(db,club_id,user_id,'suggestion','suggestion:'+str(sid),work['title'],clubs.now())
         return {'id':sid,'existing':False}
 
 
@@ -119,10 +121,11 @@ def start(root,user_id,club_id,raw):
         if len(leaders)!=1:raise ValueError('Há um empate. O grupo precisa desempatar antes de iniciar a rodada.')
         winner=leaders[0]
         if type(raw.get('suggestion_id')) is not int or raw['suggestion_id']!=winner['id']:raise ValueError('A votação mudou. Atualize o clube e confira a obra mais votada.')
-        metadata=json.loads(winner['work_json']);round_id=clubs.insert_round(db,club_id,metadata,date,previous)
+        metadata=json.loads(winner['work_json']);round_id=clubs.insert_round(db,club_id,metadata,date,previous,user_id)
         db.execute("UPDATE club_suggestions SET status=CASE WHEN id=? THEN 'selected' ELSE 'closed' END,selected_round_id=? WHERE club_id=? AND cycle_round_id=? AND status='open'",(winner['id'],round_id,club_id,cycle))
         summary={'title':metadata['title'],'kind':metadata['kind'],'votes':maximum,'voted_count':len(votes),'round_id':round_id}
         db.execute('INSERT INTO club_vote_results VALUES (?,?,?,?,?)',(club_id,cycle,round_id,json.dumps(summary,ensure_ascii=False),clubs.now()))
+        club_notifications.emit(db,club_id,user_id,'vote_ended','vote:'+str(club_id)+':'+str(cycle),metadata['title'],clubs.now(),round_id)
         return {'id':round_id}
 
 

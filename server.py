@@ -26,6 +26,7 @@ import social_graph
 import shared_media
 import clubs
 import club_voting
+import club_notifications
 import direct_recommendations
 import catalogs
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -381,7 +382,7 @@ def friends_feed(viewer_id,viewer_library,cursor=None,limit=20,own=False):
 
 def fetch_json(url, payload=None, headers=None):
     data = json.dumps(payload).encode() if payload is not None else None
-    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.23.0', 'Content-Type': 'application/json', **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={'User-Agent': 'Intencine/0.24.0', 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.load(response)
@@ -476,7 +477,7 @@ def remote_cover(url):
             validate_cover_url(newurl)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
     try:
-        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.23.0', 'Accept': 'image/jpeg,image/png,image/webp'})
+        request = urllib.request.Request(url, headers={'User-Agent': 'Intencine/0.24.0', 'Accept': 'image/jpeg,image/png,image/webp'})
         with urllib.request.build_opener(SafeRedirect()).open(request, timeout=20) as response:
             return save_cover(response.read(5 * 1024 * 1024 + 1))
     except (urllib.error.URLError, TimeoutError):
@@ -577,7 +578,11 @@ class Handler(SimpleHTTPRequestHandler):
             if path=='/api/clubs/summary':
                 with accounts.connect(DATA) as db:
                     count=db.execute("SELECT COUNT(*) FROM club_members m JOIN clubs c ON c.id=m.club_id WHERE m.user_id=? AND m.status='invited' AND c.archived=0",(self.user['id'],)).fetchone()[0]
-                return self.reply({'pending_count':count})
+                    unread=club_notifications.unread(db,self.user['id'])
+                return self.reply({'pending_count':count,'unread_count':unread})
+            if path=='/api/clubs/notifications':
+                value=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('before',[None])[0]
+                return self.reply(club_notifications.listing(DATA,self.user['id'],int(value) if value is not None else None))
             vote_match=re.fullmatch(r'/api/clubs/([1-9][0-9]{0,17})/voting',path)
             if vote_match:return self.reply(club_voting.result(DATA,self.user['id'],int(vote_match[1])))
             proposal_cover=re.fullmatch(r'/api/clubs/([1-9][0-9]{0,17})/suggestions/([1-9][0-9]{0,17})/cover',path)
@@ -752,6 +757,8 @@ class Handler(SimpleHTTPRequestHandler):
                     round_result=clubs.start_round(DATA,self.user['id'],result['id'],raw,db,copy_club_art)
                     clubs.prepare(DATA,self.user['id'],result['id'],round_result['id'],db,clean_work,register_tags,save_cover)
                 return self.reply(result)
+            if path=='/api/clubs/notifications/read' and self.command=='POST':
+                return self.reply(club_notifications.mark_read(DATA,self.user['id'],raw,clubs.now()))
             vote_action=re.fullmatch(r'/api/clubs/([1-9][0-9]{0,17})/(suggestions|vote|voting/start)(?:/([1-9][0-9]{0,17}))?',path)
             if vote_action:
                 club_id=int(vote_action[1]);action=vote_action[2];sid=vote_action[3]

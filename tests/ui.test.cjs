@@ -34,6 +34,7 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
   const feedSocial=structuredClone(authOptions.feedSocial||{likes:0,liked:false,comments:[],next_before:null});
   const directRecs=structuredClone(authOptions.directRecs||[]);
   const clubList=structuredClone(authOptions.clubList||[]),clubInfo=structuredClone(authOptions.clubInfo||null),clubVoting=structuredClone(authOptions.clubVoting||{items:[],voted_count:0,member_count:2,winner_id:null,tied:false,can_finalize:false,last_result:null});
+  const clubNotifications=structuredClone(authOptions.clubNotifications||[]);
   const settings={};
   const requests=[];
   win.fetch=async(url,options={})=>{
@@ -52,7 +53,9 @@ async function setup(hash='biblioteca',extraWorks=[],authOptions={}){
       if(url.endsWith('/reveal')){const c=feedSocial.comments.find(c=>c.id===body.id);c.text='Revelação <script>segura</script>';c.spoiler_hidden=false;}
       result=structuredClone(feedSocial);
     }
-    else if(url==='/api/clubs/summary')result={pending_count:clubList.filter(c=>c.status==='invited').length};
+    else if(url==='/api/clubs/summary')result={pending_count:clubList.filter(c=>c.status==='invited').length,unread_count:clubNotifications.filter(n=>!n.read).length};
+    else if(url==='/api/clubs/notifications/read'){clubNotifications.forEach(n=>{if(n.id===body.id||(body.through_id&&n.id<=body.through_id))n.read=true;});result={unread_count:clubNotifications.filter(n=>!n.read).length};}
+    else if(url.startsWith('/api/clubs/notifications'))result={items:structuredClone(clubNotifications),unread_count:clubNotifications.filter(n=>!n.read).length,next_before:null};
     else if(url==='/api/clubs'&&options.method==='POST')result={id:1};
     else if(url==='/api/clubs')result={items:structuredClone(clubList)};
     else if(/^\/api\/clubs\/\d+\/voting$/.test(url))result=structuredClone(clubVoting);
@@ -775,4 +778,36 @@ test('empate bloqueia encerramento e membro comum não vê a ação de encerrar'
  assert.equal(x.$('#club-finalize-vote').disabled,true);assert.match(x.$('#club-voting-panel').textContent,/Empate na liderança/);
  const info=clubFixture(true);info.club.is_owner=false;
  const member=await setup('clubes/1',[],{clubInfo:info,clubVoting:voting});t.after(()=>member.dom.window.close());await until(()=>member.$('#club-suggest'));assert.equal(member.$('#club-finalize-vote'),null);
+});
+
+test('avisos de clubes mostram indicador e permitem marcar todos como lidos',async t=>{
+ const x=await setup('clubes',[],{clubNotifications:[{id:9,club_id:1,club_name:'Clube',kind:'suggestion',title:'Obra <script>',actor_name:'Amigo',round_id:null,created_at:1700000000000,read:false}]});t.after(()=>x.dom.window.close());await until(()=>x.$('[data-club-notification="9"]'));
+ assert.match(x.$('#club-notification-items').textContent,/sugeriu/);assert.equal(x.$('#club-notification-items script'),null);await until(()=>x.$('#clubs-badge').textContent==='1');
+ x.$('#read-club-notifications').click();await until(()=>x.$('[data-club-notification="9"]').classList.contains('is-read'));await until(()=>x.$('#clubs-badge').hidden);
+ assert.ok(x.requests.some(r=>r.url==='/api/clubs/notifications/read'&&r.body.through_id===9));
+});
+test('clicar em aviso marca somente o aviso e abre sua rodada',async t=>{
+ const x=await setup('clubes',[],{clubInfo:clubFixture(true),clubNotifications:[{id:7,club_id:1,club_name:'Clube',kind:'round_started',title:'Nova obra',actor_name:'Amigo',round_id:11,created_at:1700000000000,read:false}]});t.after(()=>x.dom.window.close());await until(()=>x.$('[data-club-notification="7"]'));
+ x.$('[data-club-notification="7"]').click();await until(()=>x.win.location.hash==='#clubes/1/11');assert.ok(x.requests.some(r=>r.url==='/api/clubs/notifications/read'&&r.body.id===7));
+});
+test('sugestão filtra obras ao digitar e permite escolher pelo teclado',async t=>{
+ const x=await setup('clubes/1',[],{clubInfo:clubFixture()});t.after(()=>x.dom.window.close());await until(()=>x.$('#club-suggest'));x.$('#club-suggest').click();
+ const input=x.$('#suggestion-search');input.value='misteriosa';input.dispatchEvent(new x.win.Event('input'));assert.equal(x.win.document.querySelectorAll('[data-suggestion-option]').length,1);assert.match(x.$('#suggestion-options').textContent,/História misteriosa/);
+ input.dispatchEvent(new x.win.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));input.dispatchEvent(new x.win.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));assert.equal(x.$('#suggestion-work').value,'2');
+ x.$('#club-suggestion-form').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));await until(()=>x.requests.some(r=>r.url==='/api/clubs/1/suggestions'));assert.equal(x.requests.find(r=>r.url==='/api/clubs/1/suggestions').body.work_id,2);
+});
+test('obra ausente pode ser cadastrada e retorna selecionada à sugestão preservando motivo',async t=>{
+ const x=await setup('clubes/1',[],{clubInfo:clubFixture()});t.after(()=>x.dom.window.close());await until(()=>x.$('#club-suggest'));x.$('#club-suggest').click();
+ x.$('#suggestion-search').value='Uma obra nova';x.$('#suggestion-search').dispatchEvent(new x.win.Event('input'));x.$('#suggestion-reason').value='Vamos conhecer juntos';assert.match(x.$('#suggestion-options').textContent,/Nenhuma obra/);
+ x.$('#suggestion-add-work').click();assert.equal(x.$('#search-form [name=q]').value,'Uma obra nova');x.$('#manual-work').click();assert.equal(x.$('#f-title').value,'Uma obra nova');
+ x.$('#work-form').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));await until(()=>x.$('#club-suggestion-form'));assert.equal(x.$('#suggestion-reason').value,'Vamos conhecer juntos');assert.equal(x.$('#suggestion-search').value,'Uma obra nova');assert.equal(x.$('#suggestion-work').value,'4');
+ x.$('#club-suggestion-form').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));await until(()=>x.requests.some(r=>r.url==='/api/clubs/1/suggestions'));assert.equal(x.requests.find(r=>r.url==='/api/clubs/1/suggestions').body.work_id,4);
+});
+
+test('busca nos catálogos também retorna a obra salva para a sugestão',async t=>{
+ const x=await setup('clubes/1',[],{clubInfo:clubFixture()});t.after(()=>x.dom.window.close());await until(()=>x.$('#club-suggest'));x.$('#club-suggest').click();
+ x.$('#suggestion-search').value='Interestelar';x.$('#suggestion-search').dispatchEvent(new x.win.Event('input'));x.$('#suggestion-add-work').click();
+ x.$('#search-form').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));await until(()=>x.$('[data-result="0"]'));x.$('[data-result="0"]').click();await until(()=>x.$('#work-form'));
+ x.$('#work-form').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));await until(()=>x.$('#club-suggestion-form'));assert.equal(x.$('#suggestion-work').value,'4');assert.match(x.$('#suggestion-search').value,/Interestelar/);
+ assert.ok(x.requests.some(r=>r.url==='/api/works'&&r.body.source==='tmdb'&&r.body.source_id==='157336'));
 });
