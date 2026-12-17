@@ -811,3 +811,18 @@ test('busca nos catálogos também retorna a obra salva para a sugestão',async 
  x.$('#work-form').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));await until(()=>x.$('#club-suggestion-form'));assert.equal(x.$('#suggestion-work').value,'4');assert.match(x.$('#suggestion-search').value,/Interestelar/);
  assert.ok(x.requests.some(r=>r.url==='/api/works'&&r.body.source==='tmdb'&&r.body.source_id==='157336'));
 });
+
+test('criação de clube pesquisa a obra digitando e envia a seleção escolhida',async t=>{
+ const x=await setup('clubes',[],{clubInfo:clubFixture()});t.after(()=>x.dom.window.close());await until(()=>x.$('#new-club'));x.$('#new-club').click();
+ x.$('#f-name').value='Clube da busca';x.$('#f-release_date').value='2027-02-01';
+ x.$('#club-search').value='misteriosa';x.$('#club-search').dispatchEvent(new x.win.Event('input'));assert.equal(x.win.document.querySelectorAll('#club-options [role=option]').length,1);
+ x.$('#club-search').dispatchEvent(new x.win.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));x.$('#club-search').dispatchEvent(new x.win.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));assert.equal(x.$('#club-work').value,'2');
+ x.$('#club-form').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));await until(()=>x.requests.some(r=>r.url==='/api/clubs'&&r.method==='POST'));assert.equal(x.requests.find(r=>r.url==='/api/clubs'&&r.method==='POST').body.work_id,2);
+});
+test('nova obra na criação do clube preserva nome descrição e data',async t=>{
+ const x=await setup('clubes',[],{clubInfo:clubFixture()});t.after(()=>x.dom.window.close());await until(()=>x.$('#new-club'));x.$('#new-club').click();
+ x.$('#f-name').value='Meu clube';x.$('#club-description').value='Uma descrição';x.$('#f-release_date').value='2027-03-05';x.$('#club-search').value='Obra inédita';x.$('#club-search').dispatchEvent(new x.win.Event('input'));
+ x.$('#club-add-work').click();x.$('#manual-work').click();x.$('#work-form').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));await until(()=>x.$('#club-form'));
+ assert.equal(x.$('#f-name').value,'Meu clube');assert.equal(x.$('#club-description').value,'Uma descrição');assert.equal(x.$('#f-release_date').value,'2027-03-05');assert.equal(x.$('#club-work').value,'4');assert.equal(x.$('#club-search').value,'Obra inédita');
+ x.$('#club-form').dispatchEvent(new x.win.Event('submit',{bubbles:true,cancelable:true}));await until(()=>x.requests.some(r=>r.url==='/api/clubs'&&r.method==='POST'));const request=x.requests.find(r=>r.url==='/api/clubs'&&r.method==='POST');assert.equal(request.body.work_id,4);assert.equal(request.body.release_date,'2027-03-05');
+});

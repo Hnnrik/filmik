@@ -59,7 +59,7 @@ jobs:
             ghcr.io/hnnrik/filmik:standalone-beta
           labels: |
             org.opencontainers.image.title=Intencine
-            org.opencontainers.image.version=0.24.0-standalone-beta
+            org.opencontainers.image.version=0.25.0-standalone-beta
             org.opencontainers.image.source=https://github.com/Hnnrik/filmik
           cache-from: type=gha
           cache-to: type=gha,mode=max

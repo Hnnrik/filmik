@@ -4,15 +4,19 @@ async function refreshClubsBadge(){
   if(!currentUser)return;
   try{const result=await api('clubs/summary'),badge=$('#clubs-badge');if(badge){const invites=Number(result.pending_count)||0,unread=Number(result.unread_count)||0,total=invites+unread;badge.textContent=total>99?'99+':String(total);badge.hidden=!total;badge.setAttribute('aria-label',invites+' convites e '+unread+' avisos não lidos');}}catch{}
 }
-function clubRoundForm(clubId=null){
-  if(!data.works.length){toast('Adicione uma obra à biblioteca para escolher para o clube.');return;}
-  showModal(clubId?'Nova rodada':'Criar clube',`<form id="club-form">${clubId?'':field('Nome do clube *','name','','text','required maxlength="80"')+'<label for="club-description">Descrição</label><textarea id="club-description" name="description" maxlength="1000" rows="3"></textarea>'}<label for="club-work">Obra da rodada *</label><select id="club-work" name="work_id" required>${data.works.map(work=>`<option value="${work.id}">${esc(work.title)} · ${esc(kinds[work.kind])}</option>`).join('')}</select>${field('Data de liberação * (Brasília, UTC−3)','release_date',clubToday(),'date',`required min="${clubToday()}" max="2200-12-31"`)}<p class="subtle">Todos podem registrar sessões desde o início. As notas e os comentários ficam ocultos para os outros até chegar esta data e todos os participantes marcarem a conclusão. A data permanece fixa nesta rodada.</p><div class="actions"><button class="primary" type="submit">${clubId?'Iniciar rodada':'Criar clube'}</button></div><p class="form-message" role="alert"></p></form>`);
-  $('#club-form').onsubmit=event=>{event.preventDefault();submit(event.target,async()=>{
-    const values=Object.fromEntries(new FormData(event.target));values.work_id=Number(values.work_id);
+function clubRoundForm(clubId=null,state={}){
+  showModal(clubId?'Nova rodada':'Criar clube',`<form id="club-form">${clubId?'':field('Nome do clube *','name',state.name||'','text','required maxlength="80"')+'<label for="club-description">Descrição</label><textarea id="club-description" name="description" maxlength="1000" rows="3">'+esc(state.description||'')+'</textarea>'}${clubWorkPickerMarkup('club','Obra da rodada *',state)}${field('Data de liberação * (Brasília, UTC−3)','release_date',state.release_date??clubToday(),'date',`required min="${clubToday()}" max="2200-12-31"`)}<p class="subtle">Todos podem registrar sessões desde o início. As notas e os comentários ficam ocultos para os outros até chegar esta data e todos os participantes marcarem a conclusão. A data permanece fixa nesta rodada.</p><div class="actions"><button class="primary" type="submit">${clubId?'Iniciar rodada':'Criar clube'}</button></div><p class="form-message" role="alert"></p></form>`);
+  const form=$('#club-form');const picker=mountClubWorkPicker(form,'club',state,{
+    readState:()=>({name:form.elements.name?.value||'',description:$('#club-description')?.value||'',release_date:$('#f-release_date').value}),
+    rebuild:next=>clubRoundForm(clubId,next)
+  });
+  form.onsubmit=event=>{event.preventDefault();submit(event.target,async()=>{
+    const values=Object.fromEntries(new FormData(event.target));values.work_id=picker.selectedId();
     const result=await api(clubId?'clubs/'+clubId+'/rounds':'clubs','POST',values);closeModal();
     location.hash=clubId?'#clubes/'+clubId+'/'+result.id:'#clubes/'+result.id;refreshClubsBadge();
   });};
 }
+
 async function renderClubs(){
   const parts=location.hash.slice(1).split('/');
   if(parts[1]&&/^[1-9][0-9]{0,17}$/.test(parts[1]))return renderClub(Number(parts[1]),/^[1-9][0-9]{0,17}$/.test(parts[2]||'')?Number(parts[2]):null);
@@ -75,30 +79,38 @@ async function renderClub(clubId,selectedRound=null){
   }catch(error){if(location.hash===hash)pageHost.innerHTML='<a class="text-link" href="#clubes">← Todos os clubes</a>'+empty('Não foi possível abrir o clube',error.message,'');}
 }
 
-function clubSuggestionForm(clubId,reload,state={}){
+function clubWorkPickerMarkup(prefix,label,state){
+  const initial=Object.hasOwn(state,'selectedId')?data.works.find(w=>w.id===state.selectedId):data.works[0];
+  return `<label for="${prefix}-search">${label}</label><input class="club-work-search" id="${prefix}-search" type="search" role="combobox" aria-autocomplete="list" aria-controls="${prefix}-options" aria-expanded="true" autocomplete="off" maxlength="200" value="${esc(state.query??initial?.title??'')}" placeholder="Digite o título, autor ou gênero…"><label for="${prefix}-kind">Tipo de mídia</label><select id="${prefix}-kind"><option value="">Todos os tipos</option>${Object.entries(kinds).map(([key,text])=>`<option value="${key}" ${state.kind===key?'selected':''}>${esc(text)}</option>`).join('')}</select><input type="hidden" id="${prefix}-work" name="work_id" value="${initial?.id||''}"><div class="club-work-options" id="${prefix}-options" role="listbox" aria-label="Obras encontradas"></div><p id="${prefix}-selected" class="subtle" role="status"></p><button type="button" class="secondary" id="${prefix}-add-work">＋ Adicionar nova obra</button>`;
+}
+function mountClubWorkPicker(form,prefix,state,context){
   const initial=Object.hasOwn(state,'selectedId')?data.works.find(w=>w.id===state.selectedId):data.works[0];let chosen=initial||null,found=[],active=-1;
-  showModal('Sugerir para a próxima rodada',`<form id="club-suggestion-form"><label for="suggestion-search">Pesquise na sua biblioteca</label><input id="suggestion-search" type="search" role="combobox" aria-autocomplete="list" aria-controls="suggestion-options" aria-expanded="true" autocomplete="off" maxlength="200" value="${esc(state.query??initial?.title??'')}" placeholder="Digite o título, autor ou gênero…"><label for="suggestion-kind">Tipo de mídia</label><select id="suggestion-kind"><option value="">Todos os tipos</option>${Object.entries(kinds).map(([key,label])=>`<option value="${key}" ${state.kind===key?'selected':''}>${esc(label)}</option>`).join('')}</select><input type="hidden" id="suggestion-work" name="work_id" value="${chosen?.id||''}"><div id="suggestion-options" role="listbox" aria-label="Obras encontradas"></div><p id="suggestion-selected" class="subtle" role="status"></p><button type="button" class="secondary" id="suggestion-add-work">＋ Adicionar nova obra</button><label for="suggestion-reason">Por que acompanhar esta obra? (sem spoilers)</label><textarea id="suggestion-reason" name="reason" maxlength="1000" rows="3">${esc(state.reason||'')}</textarea><p class="subtle">Até cinco sugestões suas e 30 no total por votação. Sugerir não adiciona a obra às bibliotecas dos outros membros.</p><div class="actions"><button type="submit" class="primary">Enviar sugestão</button></div><p class="form-message" role="alert"></p></form>`);
-  const form=$('#club-suggestion-form'),input=$('#suggestion-search'),type=$('#suggestion-kind'),options=$('#suggestion-options'),value=$('#suggestion-work'),status=$('#suggestion-selected');
+  const input=form.querySelector('#'+prefix+'-search'),type=form.querySelector('#'+prefix+'-kind'),options=form.querySelector('#'+prefix+'-options'),value=form.querySelector('#'+prefix+'-work'),status=form.querySelector('#'+prefix+'-selected');
   const select=work=>{chosen=work;value.value=work.id;input.value=work.title;status.textContent='Selecionada: '+work.title;input.focus();options.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');$('.form-message',form).textContent='';};
   const draw=()=>{
     const query=tagKey(input.value);const matches=data.works.filter(work=>(!type.value||work.kind===type.value)&&tagKey([work.title,work.creator,work.genres,work.year].filter(Boolean).join(' ')).includes(query));found=matches.slice(0,20);active=-1;
     options.hidden=false;input.setAttribute('aria-expanded','true');input.removeAttribute('aria-activedescendant');
-    options.innerHTML=found.map((work,index)=>`<button type="button" role="option" id="suggestion-option-${index}" aria-selected="${chosen?.id===work.id}" data-suggestion-option="${index}"><strong>${esc(work.title)}</strong><small>${esc(kinds[work.kind])} · ${work.year||'Sem ano'}${work.creator?' · '+esc(work.creator):''}</small></button>`).join('')+(matches.length>20?'<p class="subtle">Mostrando 20 resultados. Continue digitando para refinar.</p>':'')||'<p class="subtle">Nenhuma obra encontrada. Use Adicionar nova obra para buscar nos catálogos ou cadastrar.</p>';
+    options.innerHTML=found.map((work,index)=>`<button type="button" role="option" id="${prefix}-option-${index}" aria-selected="${chosen?.id===work.id}" data-suggestion-option="${index}"><strong>${esc(work.title)}</strong><small>${esc(kinds[work.kind])} · ${work.year||'Sem ano'}${work.creator?' · '+esc(work.creator):''}</small></button>`).join('')+(matches.length>20?'<p class="subtle">Mostrando 20 resultados. Continue digitando para refinar.</p>':'')||'<p class="subtle">Nenhuma obra encontrada. Use Adicionar nova obra para buscar nos catálogos ou cadastrar.</p>';
     options.querySelectorAll('[data-suggestion-option]').forEach(button=>button.onclick=()=>select(found[Number(button.dataset.suggestionOption)]));
     status.textContent=chosen?'Selecionada: '+chosen.title:'Selecione uma obra nas opções ou adicione uma nova.';
   };
   const clear=()=>{chosen=null;value.value='';draw();};input.oninput=clear;type.onchange=clear;input.onfocus=()=>{draw();input.select();};
   input.onkeydown=event=>{
     if(event.key==='Escape'){options.hidden=true;input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');return;}
-    if(['ArrowDown','ArrowUp'].includes(event.key)&&found.length){event.preventDefault();if(options.hidden)draw();active=active<0?(event.key==='ArrowDown'?0:found.length-1):(active+(event.key==='ArrowDown'?1:-1)+found.length)%found.length;input.setAttribute('aria-activedescendant','suggestion-option-'+active);options.querySelectorAll('[data-suggestion-option]').forEach((button,index)=>button.setAttribute('aria-selected',String(index===active)));options.querySelector('#suggestion-option-'+active)?.scrollIntoView?.({block:'nearest'});}
+    if(['ArrowDown','ArrowUp'].includes(event.key)&&found.length){event.preventDefault();if(options.hidden)draw();active=active<0?(event.key==='ArrowDown'?0:found.length-1):(active+(event.key==='ArrowDown'?1:-1)+found.length)%found.length;input.setAttribute('aria-activedescendant',prefix+'-option-'+active);options.querySelectorAll('[data-suggestion-option]').forEach((button,index)=>button.setAttribute('aria-selected',String(index===active)));options.querySelector('#'+prefix+'-option-'+active)?.scrollIntoView?.({block:'nearest'});}
     if(event.key==='Enter'&&!options.hidden&&found.length){event.preventDefault();select(found[Math.max(0,active)]);}
   };
-  $('#suggestion-add-work').onclick=()=>{
-    const saved={selectedId:chosen?.id||0,query:input.value,reason:$('#suggestion-reason').value,kind:type.value};
-    const back=()=>clubSuggestionForm(clubId,reload,saved);
-    addWork({query:input.value.trim(),kind:type.value||chosen?.kind||'filme',onCancel:back,onSaved:id=>{const work=data.works.find(w=>w.id===id);clubSuggestionForm(clubId,reload,{...saved,selectedId:id,query:work?.title||saved.query,kind:work?.kind||saved.kind});}});
+  form.querySelector('#'+prefix+'-add-work').onclick=()=>{
+    const saved={...state,...context.readState(),selectedId:chosen?.id||0,query:input.value,kind:type.value};
+    const back=()=>context.rebuild(saved);
+    addWork({query:input.value.trim(),kind:type.value||chosen?.kind||'filme',onCancel:back,onSaved:id=>{const work=data.works.find(w=>w.id===id);context.rebuild({...saved,selectedId:id,query:work?.title||saved.query,kind:work?.kind||saved.kind});}});
   };
-  form.onsubmit=event=>{event.preventDefault();submit(form,async()=>{if(!chosen||Number(value.value)!==chosen.id)throw new Error('Selecione uma obra nas opções ou adicione uma nova.');const result=await api('clubs/'+clubId+'/suggestions','POST',{work_id:chosen.id,reason:$('#suggestion-reason').value});closeModal();await reload();toast(result.existing?'Essa obra já está entre as sugestões.':'Sugestão enviada.');});};draw();
+  draw();return {selectedId:()=>{if(!chosen||Number(value.value)!==chosen.id)throw new Error('Selecione uma obra nas opções ou adicione uma nova.');return chosen.id;}};
+}
+function clubSuggestionForm(clubId,reload,state={}){
+  showModal('Sugerir para a próxima rodada',`<form id="club-suggestion-form">${clubWorkPickerMarkup('suggestion','Pesquise na sua biblioteca',state)}<label for="suggestion-reason">Por que acompanhar esta obra? (sem spoilers)</label><textarea id="suggestion-reason" name="reason" maxlength="1000" rows="3">${esc(state.reason||'')}</textarea><p class="subtle">Até cinco sugestões suas e 30 no total por votação. Sugerir não adiciona a obra às bibliotecas dos outros membros.</p><div class="actions"><button type="submit" class="primary">Enviar sugestão</button></div><p class="form-message" role="alert"></p></form>`);
+  const form=$('#club-suggestion-form'),picker=mountClubWorkPicker(form,'suggestion',state,{readState:()=>({reason:$('#suggestion-reason').value}),rebuild:next=>clubSuggestionForm(clubId,reload,next)});
+  form.onsubmit=event=>{event.preventDefault();submit(form,async()=>{const result=await api('clubs/'+clubId+'/suggestions','POST',{work_id:picker.selectedId(),reason:$('#suggestion-reason').value});closeModal();await reload();toast(result.existing?'Essa obra já está entre as sugestões.':'Sugestão enviada.');});};
 }
 
 function mountClubVoting(clubId,info,voting,reload){
